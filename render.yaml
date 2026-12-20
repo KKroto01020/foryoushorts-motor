@@ -1,0 +1,36 @@
+# ForYouShorts — motor no Render (plano grátis)
+#
+# Como usar: no Render, "New > Blueprint" apontando para o repositório que
+# contém a pasta autoshortz-clone/, ou crie o Web Service na mão seguindo o
+# HOSPEDAGEM.md. As chaves abaixo são pedidas na tela do Render
+# (sync: false = o valor é colado lá, nunca escrito neste arquivo).
+
+services:
+  - type: web
+    name: foryoushorts-motor
+    runtime: docker
+    plan: free
+    # Contexto = raiz do repositório (pasta autoshortz-clone/),
+    # porque o Dockerfile copia motor/app.py.
+    dockerContext: .
+    dockerfilePath: ./deploy/Dockerfile
+    healthCheckPath: /saude
+    envVars:
+      # Exige login para gerar vídeo. Em produção, deixe sempre 1.
+      - key: EXIGIR_LOGIN
+        value: "1"
+      # Roteiro (IA de texto)
+      - key: GROQ_API_KEY
+        sync: false
+      # Narração (voz)
+      - key: FISH_API_KEY
+        sync: false
+      # Imagens / vídeo IA
+      - key: FAL_KEY
+        sync: false
+      # Narração alternativa (opcional)
+      - key: ELEVENLABS_API_KEY
+        sync: false
+      # Cobrança das assinaturas (sem ela, /assinatura responde 503)
+      - key: ASAAS_API_KEY
+        sync: false
