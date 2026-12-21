@@ -165,12 +165,38 @@ def _amostra_trilha(musica_id, total, sr=48000):
     return amostras
 
 
+_PASTA_MUSICAS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "musicas")
+
+
+def _trilha_arquivos(destino, total, arquivos):
+    """Monta a trilha com os MP3 do acervo (os mesmos que o site toca no play):
+    cada faixa em laço pelo seu trecho, com crossfade curto entre elas."""
+    fade = 0.4
+    trecho = total / len(arquivos)
+    cmd = ["ffmpeg", "-y", "-v", "error"]
+    for k, arq in enumerate(arquivos):
+        dur = trecho + (fade if k < len(arquivos) - 1 else 0.0)
+        cmd += ["-stream_loop", "-1", "-t", f"{dur:.3f}", "-i", arq]
+    filtros, atual = [], "[0:a]"
+    for k in range(1, len(arquivos)):
+        filtros.append(f"{atual}[{k}:a]acrossfade=d={min(fade, trecho / 2):.3f}[x{k}]")
+        atual = f"[x{k}]"
+    if filtros:
+        cmd += ["-filter_complex", ";".join(filtros), "-map", atual]
+    cmd += ["-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", destino]
+    subprocess.run(cmd, check=True, capture_output=True, timeout=300)
+    return destino
+
+
 def _trilha_musicas(destino, total, musicas):
     """Gera a trilha: várias selecionadas tocam em sequência (trechos
     iguais com crossfade curto), como uma seleção do acervo."""
     sr = 48000
     if not musicas:
         return None
+    arquivos = [os.path.join(_PASTA_MUSICAS, m + ".mp3") for m in musicas]
+    if all(os.path.isfile(a) for a in arquivos):
+        return _trilha_arquivos(destino, total, arquivos)
     if len(musicas) == 1:
         amostras = _amostra_trilha(musicas[0], total, sr)
     else:
@@ -220,7 +246,7 @@ def montar(frases, imagens, audios, voz, pasta, com_legenda=True, opcoes=None):
     credito = ""
     if musicas and volume_musica > 0:
         nomes = ", ".join(opcoes.get("musicas_nomes") or musicas)
-        credito = f"Trilha: {nomes} (gerada pelo motor, livre)"
+        credito = f"Trilha: {nomes} (acervo ForYouShorts)"
     ass = _legenda_ass(frases, segmentos, total, os.path.join(pasta, "legendas.ass"),
                        com_legenda, estilo_legenda=estilo_legenda, credito=credito)
     trilha = _trilha_musicas(os.path.join(pasta, "trilha.wav"), total, musicas) \

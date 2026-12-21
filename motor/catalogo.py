@@ -8,9 +8,8 @@ o fluxo; a velocidade e o tom (pitch) de cada uma já são aplicados.
 # Vozes da tela "Configurações da série" (prints do Márcio, 20/12/2026).
 # Rafael/Heitor/Vicente usam ids Fish públicos já pesquisados na noite de
 # 20/12 (Horror Narrator / NARRADOR MASCULINO / Deep Calm Narrator).
-# Bianca/Clara: sem id feminino confirmado ainda -> voz_api vazia = voz
-# padrão da Fish com velocidade/pitch próprios; preencher quando houver
-# id público feminino conferido (não inventar id).
+# Bianca/Clara: vozes brasileiras oficiais e licenciadas da Fish Audio
+# ("Letícia" e "Juliana").
 VOZES_SERIE = [
     {"id": "rafael", "nome": "Rafael", "genero": "masculina", "serie": True,
      "perfil": "grave, suspense (Horror Narrator)", "nicho": "terror, suspense",
@@ -32,12 +31,12 @@ VOZES_SERIE = [
      "voz_local": "avocado_v2:vdc_13210_pt_br_90f5a638"},
     {"id": "bianca", "nome": "Bianca", "genero": "feminina", "serie": True,
      "perfil": "feminina suave", "nicho": "histórias, lições de vida",
-     "provedor": "fish", "modelo": "s3-pro-free", "voz_api": "",
+     "provedor": "fish", "modelo": "s3-pro-free", "voz_api": "b3c060cc41544a7da94a2c487647c902",
      "custo_900_chars_brl": 0.08, "velocidade": 94, "pitch": 0.98, "pausa_s": 0.7,
      "voz_local": "avocado_v2:vdc_6534_pt_br_5851170f"},
     {"id": "clara", "nome": "Clara", "genero": "feminina", "serie": True,
      "perfil": "feminina clara, limpa", "nicho": "fatos, histórias infantis",
-     "provedor": "fish", "modelo": "s3-pro-free", "voz_api": "",
+     "provedor": "fish", "modelo": "s3-pro-free", "voz_api": "1fc4379203314257aaedbb7c6ab565bb",
      "custo_900_chars_brl": 0.08, "velocidade": 100, "pitch": 1.02, "pausa_s": 0.5,
      "voz_local": "avocado_v2:vdc_6534_pt_br_5851170f"},
 ]
