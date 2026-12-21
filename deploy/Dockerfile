@@ -21,6 +21,7 @@ WORKDIR /app
 
 # Só o motor entra na imagem. A página (site/) é hospedada separada.
 COPY motor/*.py ./
+COPY motor/musicas ./musicas
 
 # Roda sem ser root, por segurança.
 RUN useradd --create-home motor && chown -R motor:motor /app
