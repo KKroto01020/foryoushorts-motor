@@ -93,6 +93,12 @@ def _nova_sessao(con, usuario_id):
     return token
 
 
+def _credito_teste(email):
+    """1 crédito de teste para os e-mails listados em CREDITO_TESTE_EMAILS."""
+    lista = os.environ.get("CREDITO_TESTE_EMAILS", "").lower().split(",")
+    return 1 if email in [e.strip() for e in lista] else 0
+
+
 def cadastrar(con, nome, email, senha):
     nome = str(nome or "").strip()
     email = str(email or "").strip().lower()
@@ -107,8 +113,8 @@ def cadastrar(con, nome, email, senha):
         raise ErroConta("já existe conta com este e-mail, faça login", 409)
     cur = con.execute(
         "INSERT INTO usuarios (email, senha_hash, nome, plano, creditos, criado_em)"
-        " VALUES (?,?,?,NULL,0,?)",
-        (email, _hash_senha(senha), nome, time.time()))
+        " VALUES (?,?,?,NULL,?,?)",
+        (email, _hash_senha(senha), nome, _credito_teste(email), time.time()))
     usuario = usuario_por_id(con, cur.lastrowid)
     return _nova_sessao(con, usuario["id"]), usuario
 
