@@ -227,6 +227,15 @@ def _trilha_musicas(destino, total, musicas):
     return destino
 
 
+def _ffmpeg(args):
+    cmd = ["ffmpeg", "-y", "-v", "error",
+           "-filter_threads", "1", "-filter_complex_threads", "1",
+           "-threads", "1"] + args
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+    if r.returncode != 0:
+        raise RuntimeError(f"ffmpeg falhou: {r.stderr[-500:]}")
+
+
 def montar(frases, imagens, audios, voz, pasta, com_legenda=True, opcoes=None):
     opcoes = opcoes or {}
     musicas = [m for m in (opcoes.get("musicas") or []) if m in _TRILHAS]
@@ -252,9 +261,12 @@ def montar(frases, imagens, audios, voz, pasta, com_legenda=True, opcoes=None):
     trilha = _trilha_musicas(os.path.join(pasta, "trilha.wav"), total, musicas) \
         if musicas and volume_musica > 0 else None
 
-    entradas, filtros = [], []
-    for img in imagens:
-        entradas += ["-i", img]
+    # Memória: o Render grátis derruba o motor acima de 512 MB. Por isso cada
+    # cena vira um arquivo à parte (uma imagem por vez) e só depois elas são
+    # juntadas, sempre com poucas threads.
+    lista = os.path.join(pasta, "cenas.txt")
+    entradas, filtros = ["-f", "concat", "-safe", "0", "-i", lista], []
+    cenas = []
     for aud in audios:
         entradas += ["-i", aud]
     if trilha:
@@ -274,23 +286,28 @@ def montar(frases, imagens, audios, voz, pasta, com_legenda=True, opcoes=None):
             # tremor nos primeiros quadros da cena (troca de cena)
             pan_x += "+if(lt(on,6),if(eq(mod(on,2),0),14,-14),0)"
         filtro = (
-            f"[{i}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
+            f"scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
             f"zoompan=z='{zoom}':d={quadros}"
             f":x='{pan_x}':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,setsar=1")
         if glitch and i > 0:
             filtro += ",rgbashift=rh=10:bh=-10:enable='lt(t,0.2)'"
-        filtros.append(filtro + f"[v{i}]")
+        cena = os.path.join(pasta, f"trecho{i + 1}.mp4")
+        _ffmpeg(["-i", imagens[i], "-vf", filtro + ",format=yuv420p",
+                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "14",
+                 "-threads", "2", cena])
+        cenas.append(cena)
         filtros.append(
-            f"[{n + i}:a]aresample=48000,rubberband=pitch={pitch},"
+            f"[{1 + i}:a]aresample=48000,rubberband=pitch={pitch},"
             f"apad=whole_dur={segmentos[i]:.3f},atrim=0:{segmentos[i]:.3f}[a{i}]")
-    filtros.append("".join(f"[v{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[vc]")
+    with open(lista, "w", encoding="utf-8") as f:
+        f.writelines(f"file '{os.path.basename(c)}'\n" for c in cenas)
     filtros.append("".join(f"[a{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1[voz]")
     filtros.append(
-        f"[vc]ass={ass},setparams=range=tv:color_primaries=bt709"
+        f"[0:v]ass={ass},setparams=range=tv:color_primaries=bt709"
         ":color_trc=bt709:colorspace=bt709,format=yuv420p[vout]")
     if trilha:
         filtros.append(
-            f"[{2 * n}:a]atrim=0:{total:.3f},volume={volume_musica:.3f},"
+            f"[{n + 1}:a]atrim=0:{total:.3f},volume={volume_musica:.3f},"
             f"afade=t=out:st={max(0, total - 2):.2f}:d=2[trilha]")
         filtros.append(
             "[voz][trilha]amix=inputs=2:duration=first:dropout_transition=0,"
@@ -299,16 +316,16 @@ def montar(frases, imagens, audios, voz, pasta, com_legenda=True, opcoes=None):
         filtros.append("[voz]volume=1.1,alimiter=limit=0.95[aout]")
 
     saida = os.path.join(pasta, "video.mp4")
-    cmd = ["ffmpeg", "-y", "-v", "error"] + entradas + [
+    _ffmpeg(entradas + [
         "-filter_complex", ";".join(filtros),
         "-map", "[vout]", "-map", "[aout]",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-c:v", "libx264", "-preset", "superfast", "-crf", "20",
         "-profile:v", "main", "-pix_fmt", "yuv420p",
         "-color_range", "tv", "-colorspace", "bt709",
         "-color_primaries", "bt709", "-color_trc", "bt709",
         "-r", "30", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
-        "-movflags", "+faststart", saida]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-    if r.returncode != 0:
-        raise RuntimeError(f"ffmpeg falhou: {r.stderr[-500:]}")
+        "-threads", "2", "-x264-params", "rc-lookahead=10:ref=2",
+        "-movflags", "+faststart", saida])
+    for c in cenas:
+        os.remove(c)
     return saida, round(duracao(saida), 1)
