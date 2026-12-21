@@ -11,6 +11,7 @@ Erro de provedor vira ErroProvedor com mensagem curta, sem vazar chave.
 Nunca gasta nada sozinho: quem chama decide ligar no .env.
 """
 import json
+import re
 import os
 import random
 import subprocess
@@ -197,6 +198,31 @@ def _prompt_roteiro(tema, nicho, n_frases, idioma="pt-BR",
     return " ".join(partes)
 
 
+def frases_do_roteiro(texto, maximo=100):
+    """Roteiro do próprio cliente: divide em cenas sem mudar nenhuma palavra."""
+    texto = re.sub(r"[{}\\]", " ", texto)  # marcas que a legenda leria como comando
+    pedacos = []
+    for linha in texto.splitlines():
+        for frase in re.split(r"(?<=[.!?…])\s+", " ".join(linha.split())):
+            while len(frase) > maximo:  # frase longa: corta na vírgula ou no espaço
+                corte = max(frase.rfind(p, 0, maximo) + 1 for p in (",", ";", ":"))
+                if corte < maximo // 2:
+                    corte = frase.rfind(" ", 0, maximo + 1)
+                if corte <= 0:
+                    corte = maximo
+                pedacos.append(frase[:corte].strip())
+                frase = frase[corte:].strip()
+            if frase:
+                pedacos.append(frase)
+    frases = []
+    for p in pedacos:  # junta frases curtinhas para não criar cena demais
+        if frases and len(frases[-1]) + 1 + len(p) <= maximo:
+            frases[-1] += " " + p
+        else:
+            frases.append(p)
+    return frases
+
+
 def _frases_do_texto(texto, n_frases, nome):
     frases = [l.strip(" -0123456789.") for l in texto.splitlines() if l.strip()]
     if len(frases) < 3:
@@ -358,6 +384,7 @@ def imagem_fal(cena, estilo, indice, destino):
              "negative_prompt": NEGATIVO,
              "image_size": {"width": 1080, "height": 1920},
              "num_images": 1,
+             "aspect_ratio": "9:16",  # modelos Kontext ignoram image_size
              "seed": 1000 + indice},
             {"Authorization": f"Key {chave}", "Content-Type": "application/json"},
             "fal.ai", segredos=(chave,), timeout=300)

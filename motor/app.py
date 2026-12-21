@@ -270,12 +270,15 @@ def processar(job):
             5 if job["duracao"] <= 35 else 6 if job["duracao"] <= 50 else 8)
 
         atualizar(job_id, status="gerando", etapa="roteiro")
-        frases, custo = provedores.gerar_roteiro(
-            job["tema"], cfg.get("nicho_serie") or job["nicho"], n_frases,
-            idioma=cfg.get("idioma") or "pt-BR",
-            descricao_nicho=cfg.get("descricao_nicho") or "",
-            roteiro_exemplo=cfg.get("roteiro_exemplo") or "",
-            nome_serie=cfg.get("nome_serie") or "")
+        if cfg.get("meu_roteiro"):  # texto do cliente, sem passar pela IA
+            frases, custo = provedores.frases_do_roteiro(cfg["meu_roteiro"]), 0.0
+        else:
+            frases, custo = provedores.gerar_roteiro(
+                job["tema"], cfg.get("nicho_serie") or job["nicho"], n_frases,
+                idioma=cfg.get("idioma") or "pt-BR",
+                descricao_nicho=cfg.get("descricao_nicho") or "",
+                roteiro_exemplo=cfg.get("roteiro_exemplo") or "",
+                nome_serie=cfg.get("nome_serie") or "")
         custo_real += custo
         caracteres = sum(len(f) for f in frases)
         atualizar(job_id, roteiro=json.dumps(frases, ensure_ascii=False),
@@ -620,6 +623,18 @@ class Manipulador(BaseHTTPRequestHandler):
         cfg.setdefault("volume_musica", 15)
         cfg.setdefault("estilo_legenda", "majestoso")
 
+        cfg.pop("meu_roteiro", None)
+        meu_roteiro = str(dados.get("meu_roteiro") or "").strip()
+        if meu_roteiro:
+            plano_atual = usuario.get("plano") if usuario else None
+            maximo = 600 if plano_atual == "cinema" else 1000
+            if len(meu_roteiro) > maximo:
+                raise contas.ErroConta(
+                    f"o roteiro tem {len(meu_roteiro)} caracteres; o limite é {maximo}")
+            if len(meu_roteiro) < 30:
+                raise contas.ErroConta("roteiro curto demais: escreva pelo menos 30 caracteres")
+            cfg["meu_roteiro"] = meu_roteiro
+            tema = tema or " ".join(meu_roteiro.split())[:80]
         if not tema:
             raise contas.ErroConta("tema é obrigatório")
         if nicho not in catalogo.NICHOS and not catalogo.nicho_serie_por_id(nicho):
