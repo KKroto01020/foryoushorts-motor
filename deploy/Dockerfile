@@ -15,7 +15,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 # Pillow desenha as legendas e trata as imagens.
-RUN pip install --no-cache-dir pillow
+RUN pip install --no-cache-dir pillow cryptography
 
 WORKDIR /app
 
