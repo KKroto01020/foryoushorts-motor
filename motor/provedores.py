@@ -115,25 +115,85 @@ _MODELOS["humor"] = _MODELOS["curiosidades"]
 _MODELOS["livre"] = _MODELOS["historias"]
 
 
-def roteiro_mock(tema, nicho, n_frases):
-    modelo = _MODELOS.get(nicho, _MODELOS["historias"])
+_MODELOS_IDIOMA = {
+    "en-US": [
+        "At three in the morning, the camera caught {tema}. And it did not move for two hours.",
+        "At first, it looked like just a shadow standing still. But every minute, it came one step closer.",
+        "At three forty-seven, it raised its head. And looked straight at the camera.",
+        "The detail nobody noticed: behind it, the door was already open.",
+        "Then it whispered the name of the person who lived there. A name it could not possibly know.",
+        "By morning, there was no one there. Only wet footprints, from the street to the bedroom window.",
+        "The police said it was a prank. But the camera recorded it again the next night.",
+        "This time, it was not outside. Would you open the door?",
+        "And the worst part: the recording has no sound at all. Not even breathing.",
+        "Some houses keep secrets. This one decided to show them.",
+    ],
+    "es": [
+        "A las tres de la mañana, la cámara captó {tema}. Y no se movió durante dos horas.",
+        "Al principio parecía solo una sombra quieta. Pero cada minuto se acercaba un paso más.",
+        "A las tres y cuarenta y siete, levantó la cabeza. Y miró directo a la cámara.",
+        "El detalle que nadie notó: detrás de él, la puerta ya estaba abierta.",
+        "Entonces susurró el nombre de quien vivía allí. Un nombre que no podía saber.",
+        "Por la mañana no había nadie. Solo huellas mojadas, de la calle a la ventana del cuarto.",
+        "La policía dijo que era una broma. Pero la cámara lo grabó de nuevo la noche siguiente.",
+        "Esta vez no estaba afuera. ¿Abrirías la puerta?",
+        "Y lo peor: la grabación no tiene sonido. Ni siquiera la respiración.",
+        "Algunas casas guardan secretos. Esta decidió mostrarlos.",
+    ],
+}
+_EXTRAS_PT = [
+    "E o pior: a gravação não tem som nenhum. Nem a respiração.",
+    "Algumas casas guardam segredos. Essa decidiu mostrar.",
+]
+
+
+def roteiro_mock(tema, nicho, n_frases, idioma="pt-BR"):
+    # nicho da série (ex.: historias-assustadoras) cai no modelo próximo
+    try:
+        from catalogo import nicho_serie_por_id
+        serie = nicho_serie_por_id(nicho)
+        if serie:
+            nicho = serie["mock"]
+    except Exception:
+        pass
+    if idioma in _MODELOS_IDIOMA:
+        modelo = _MODELOS_IDIOMA[idioma]
+    else:
+        modelo = _MODELOS.get(nicho, _MODELOS["historias"]) + _EXTRAS_PT
     tema_limpo = tema.strip().rstrip(".")
     frases = [f.format(tema=tema_limpo) for f in modelo]
     if n_frases <= len(frases):
-        # mantém gancho, meio e virada final
         if n_frases == len(frases):
             return frases
         return frases[: n_frases - 1] + [frases[-1]]
-    return frases + [frases[-1]] * (n_frases - len(frases))
+    return frases + [frases[-2]] * (n_frases - len(frases))
 
 
-def _prompt_roteiro(tema, nicho, n_frases):
-    return (
-        f"Escreva um roteiro de Short em português brasileiro sobre: {tema}. "
-        f"Nicho: {nicho}. Exatamente {n_frases} frases curtas, uma por linha, sem numeração. "
+def _prompt_roteiro(tema, nicho, n_frases, idioma="pt-BR",
+                    descricao_nicho="", roteiro_exemplo="", nome_serie=""):
+    try:
+        from catalogo import idioma_por_id, nicho_serie_por_id
+        lingua = (idioma_por_id(idioma) or {}).get("instrucao_roteiro", "português brasileiro")
+        serie = nicho_serie_por_id(nicho)
+        nicho_nome = serie["nome"] if serie else nicho
+    except Exception:
+        lingua, nicho_nome = "português brasileiro", nicho
+    partes = [
+        f"Escreva um roteiro de Short em {lingua} sobre: {tema}.",
+        f"Nicho: {nicho_nome}.",
+    ]
+    if nome_serie:
+        partes.append(f"Nome da série: {nome_serie}.")
+    if descricao_nicho:
+        partes.append(f"Descrição do nicho dada pelo criador: {descricao_nicho}")
+    if roteiro_exemplo:
+        partes.append("Imite o estilo de narração deste roteiro de exemplo "
+                      f"(sem copiar o conteúdo): {roteiro_exemplo[:1200]}")
+    partes.append(
+        f"Exatamente {n_frases} frases curtas, uma por linha, sem numeração. "
         "Primeira frase é gancho forte. Última frase é virada ou pergunta que puxa comentário. "
-        "Cada frase deve poder virar uma imagem. Sem emoji, sem título."
-    )
+        "Cada frase deve poder virar uma imagem. Sem emoji, sem título.")
+    return " ".join(partes)
 
 
 def _frases_do_texto(texto, n_frases, nome):
@@ -143,7 +203,7 @@ def _frases_do_texto(texto, n_frases, nome):
     return frases[:n_frases]
 
 
-def roteiro_groq(tema, nicho, n_frases):
+def roteiro_groq(tema, nicho, n_frases, **opcoes):
     """Groq grátis (openai/gpt-oss-120b, 100 pedidos/dia). Custo R$ 0."""
     chave = config("GROQ_API_KEY")
     if not chave:
@@ -155,7 +215,7 @@ def roteiro_groq(tema, nicho, n_frases):
             f"{base}/chat/completions",
             {"model": modelo,
              "messages": [{"role": "user",
-                           "content": _prompt_roteiro(tema, nicho, n_frases)}],
+                           "content": _prompt_roteiro(tema, nicho, n_frases, **opcoes)}],
              "temperature": 0.8},
             {"Authorization": f"Bearer {chave}", "Content-Type": "application/json"},
             "Groq", segredos=(chave,), timeout=120)
@@ -168,7 +228,7 @@ def roteiro_groq(tema, nicho, n_frases):
     return _frases_do_texto(dados["choices"][0]["message"]["content"], n_frases, "Groq")
 
 
-def roteiro_llm(tema, nicho, n_frases):
+def roteiro_llm(tema, nicho, n_frases, **opcoes):
     """IA de texto genérica via API compatível com OpenAI (reserva)."""
     chave = config("LLM_API_KEY")
     if not chave:
@@ -187,14 +247,17 @@ def roteiro_llm(tema, nicho, n_frases):
     return _frases_do_texto(dados["choices"][0]["message"]["content"], n_frases, "LLM")
 
 
-def gerar_roteiro(tema, nicho, n_frases):
+def gerar_roteiro(tema, nicho, n_frases, idioma="pt-BR", descricao_nicho="",
+                  roteiro_exemplo="", nome_serie=""):
+    opcoes = dict(idioma=idioma, descricao_nicho=descricao_nicho,
+                  roteiro_exemplo=roteiro_exemplo, nome_serie=nome_serie)
     provedor = config("ROTEIRO_PROVIDER", "mock").lower()
     if provedor == "mock":
-        return roteiro_mock(tema, nicho, n_frases), 0.0
+        return roteiro_mock(tema, nicho, n_frases, idioma=idioma), 0.0
     if provedor == "groq":
-        return roteiro_groq(tema, nicho, n_frases), 0.0  # grátis
+        return roteiro_groq(tema, nicho, n_frases, **opcoes), 0.0  # grátis
     if provedor == "llm":
-        return roteiro_llm(tema, nicho, n_frases), 0.02  # centavos, ver plano.md
+        return roteiro_llm(tema, nicho, n_frases, **opcoes), 0.02  # centavos, ver plano.md
     raise ErroProvedor(f"ROTEIRO_PROVIDER desconhecido: {provedor} (use mock, groq ou llm)")
 
 
@@ -254,6 +317,28 @@ def imagem_local(cena, estilo, indice, destino):
     # grão de câmera
     ruido = Image.effect_noise((W, H), 22).convert("L")
     img = Image.blend(img, Image.merge("RGB", (ruido, ruido, ruido)), 0.08)
+    # acabamento por estilo (imagem local de teste; arte real vem do fal)
+    eid = estilo.get("id", "")
+    if eid == "pixel-art":
+        img = img.resize((135, 240), Image.NEAREST).resize((W, H), Image.NEAREST)
+    elif eid in ("xilogravura", "noir-preto-e-branco"):
+        img = img.convert("L").point(lambda v: 235 if v > 110 else 25).convert("RGB")
+    elif eid == "polaroid":
+        moldura = Image.new("RGB", (W, H), (242, 240, 235))
+        foto = img.resize((940, 1500))
+        moldura.paste(foto, (70, 90))
+        img = moldura
+    elif eid == "astrofotografia":
+        d2 = ImageDraw.Draw(img, "RGBA")
+        for _ in range(500):
+            sx, sy = rng.randint(0, W), rng.randint(0, H)
+            r = rng.choice((1, 1, 2, 3))
+            d2.ellipse([sx - r, sy - r, sx + r, sy + r], fill=(255, 255, 255, 220))
+    elif eid == "quadrinhos":
+        d2 = ImageDraw.Draw(img, "RGBA")
+        for yy in range(0, H, 36):
+            for xx in range(0, W, 36):
+                d2.ellipse([xx, yy, xx + 7, yy + 7], fill=(0, 0, 0, 70))
     img.save(destino, quality=90)
     return destino
 
@@ -304,15 +389,20 @@ def gerar_imagem(cena, estilo, indice, destino):
 
 
 # -------------------------------------------------------------------- voz
-def voz_local(texto, voz, destino):
+def voz_local(texto, voz, destino, idioma="pt-BR"):
     """TTS da máquina (mesmo usado nos exemplos). Sem custo."""
     binario = config("TTS_BIN", "/opt/hatch/bin/tts")
     if not os.path.exists(binario):
         raise ErroProvedor(
             f"TTS local não encontrado em {binario}. "
             "Defina TTS_BIN no .env ou ligue VOZ_PROVIDER=elevenlabs/fish com chave.")
+    try:
+        from catalogo import idioma_por_id
+        lingua = (idioma_por_id(idioma) or {}).get("tts_local", "pt_BR")
+    except Exception:
+        lingua = "pt_BR"
     cmd = [binario, "speak", "--text", texto, "--voice", voz["voz_local"],
-           "--language", "pt_BR", "--speed", str(voz["velocidade"]),
+           "--language", lingua, "--speed", str(voz["velocidade"]),
            "--format", "mp3", "--output", destino]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
     if r.returncode != 0 or not os.path.exists(destino):
@@ -369,7 +459,7 @@ def voz_fish(texto, voz, destino):
     return destino
 
 
-def gerar_voz(texto, voz, destino):
+def gerar_voz(texto, voz, destino, idioma="pt-BR"):
     """Retorna (arquivo, custo_brl) conforme VOZ_PROVIDER no .env.
 
     local = TTS da máquina; fish/elevenlabs = todas as vozes nesse provedor;
@@ -377,7 +467,7 @@ def gerar_voz(texto, voz, destino):
     """
     provedor = config("VOZ_PROVIDER", "local").lower()
     if provedor == "local":
-        return voz_local(texto, voz, destino), 0.0
+        return voz_local(texto, voz, destino, idioma=idioma), 0.0
     custo = voz["custo_900_chars_brl"] * len(texto) / 900
     if provedor == "fish":
         arquivo = voz_fish(texto, voz, destino)

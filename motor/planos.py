@@ -6,9 +6,11 @@ PLANOS = {
     "diario": {"id": "diario", "nome": "Diário", "preco_brl": 97.00,
                "creditos": 30, "descricao": "30 vídeos por mês, 1 por dia"},
     "pro": {"id": "pro", "nome": "Pro", "preco_brl": 197.00,
-            "creditos": 30, "descricao": "30 vídeos por mês com vozes e estilos premium"},
+            "creditos": 30, "em_breve": True,
+            "descricao": "30 vídeos por mês com vozes e estilos premium"},
     "cinema": {"id": "cinema", "nome": "Cinema IA", "preco_brl": 597.00,
-               "creditos": 30, "descricao": "30 vídeos por mês com vídeo gerado por IA"},
+               "creditos": 30, "duracao_max": 45, "em_breve": True,
+               "descricao": "30 vídeos por mês, de até 45 segundos"},
 }
 
 

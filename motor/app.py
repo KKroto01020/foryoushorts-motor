@@ -16,7 +16,11 @@ Rotas:
   POST /assinatura         (Bearer) {plano} -> link de pagamento Asaas
   POST /assinatura/cancelar (Bearer)
   POST /webhooks/asaas     avisos de pagamento do Asaas (libera créditos)
-  POST /jobs               cria job {tema, nicho, voz, estilo, duracao, legenda}
+  POST /jobs               cria job {tema, nicho, voz, estilo, duracao, legenda,
+                         + config da série ou serie_id}
+  POST /series             cria série (configurações da série)
+  GET  /series, /series/<id>  lista/lê séries (+ próxima postagem e prévia -6h)
+  PUT  /series/<id>        atualiza a configuração da série
   GET  /jobs               lista os últimos jobs (do usuário, se logado)
   GET  /jobs/<id>          status do job
   GET  /jobs/<id>/video    baixa o mp4 quando pronto
@@ -26,7 +30,11 @@ EXIGIR_LOGIN=1 (produção): /jobs exige login e debita 1 crédito;
 se o job terminar em erro, o crédito volta.
 Fila: 1 geração por vez (thread única), status salvo em SQLite.
 """
+import hashlib
+import hmac
 import json
+import re
+import secrets
 import os
 import sqlite3
 import threading
@@ -56,12 +64,19 @@ import contas            # noqa: E402
 import pipeline          # noqa: E402
 import planos            # noqa: E402
 import provedores        # noqa: E402
+import zernio            # noqa: E402
 
 DADOS = os.environ.get("MOTOR_DADOS_DIR") or os.path.join(BASE, "dados")
 PASTA_JOBS = os.path.join(DADOS, "jobs")
 os.makedirs(PASTA_JOBS, exist_ok=True)
 BANCO = os.path.join(DADOS, "motor.db")
 TRAVA = threading.Lock()
+CHAVE_VIDEO = secrets.token_bytes(32)  # vale até o motor reiniciar
+
+
+def assinar_video(job_id):
+    """Assinatura do link: o player e o "Baixar" não enviam o login."""
+    return hmac.new(CHAVE_VIDEO, job_id.encode(), hashlib.sha256).hexdigest()
 
 
 def exigir_login():
@@ -87,7 +102,18 @@ def iniciar_banco():
             con.execute("ALTER TABLE jobs ADD COLUMN usuario_id INTEGER")
         if "credito_debitado" not in colunas:
             con.execute("ALTER TABLE jobs ADD COLUMN credito_debitado INTEGER DEFAULT 0")
+        if "config_json" not in colunas:
+            con.execute("ALTER TABLE jobs ADD COLUMN config_json TEXT")
+        con.execute("""CREATE TABLE IF NOT EXISTS series (
+            id TEXT PRIMARY KEY, usuario_id INTEGER, nome TEXT,
+            config_json TEXT, criado_em REAL, atualizado_em REAL)""")
         contas.criar_tabelas(con)
+        if "plano_assinatura" not in {l["name"] for l in con.execute("PRAGMA table_info(usuarios)")}:
+            con.execute("ALTER TABLE usuarios ADD COLUMN plano_assinatura TEXT")
+        if "zernio_chave" not in {l["name"] for l in con.execute("PRAGMA table_info(usuarios)")}:
+            con.execute("ALTER TABLE usuarios ADD COLUMN zernio_chave TEXT")
+        if "agendado_para" not in {l["name"] for l in con.execute("PRAGMA table_info(jobs)")}:
+            con.execute("ALTER TABLE jobs ADD COLUMN agendado_para TEXT")
 
 
 def atualizar(job_id, **campos):
@@ -112,13 +138,120 @@ def job_publico(job):
         "legenda": bool(job["legenda"]), "status": job["status"], "etapa": job["etapa"],
         "roteiro": json.loads(job["roteiro"]) if job["roteiro"] else None,
         "video_pronto": job["status"] == "pronto",
-        "video_url": f"/jobs/{job['id']}/video" if job["status"] == "pronto" else None,
+        "video_url": f"/jobs/{job['id']}/video?k={assinar_video(job['id'])}" if job["status"] == "pronto" else None,
         "duracao_video": job["duracao_video"],
         "custo_estimado_brl": job["custo_estimado_brl"],
         "custo_real_brl": job["custo_real_brl"],
         "erro": job["erro"],
+        "agendado_para": job.get("agendado_para"),
         "criado_em": job["criado_em"],
+        "config": json.loads(job["config_json"]) if job.get("config_json") else None,
     }
+
+
+def _proxima_postagem(horarios):
+    """Próximo horário de postagem (Brasília) e prévia 6h antes.
+
+    Agendamento aqui é configuração guardada + cálculo da prévia; postar
+    sozinho num canal ainda não existe (nenhum canal conectado ao motor).
+    """
+    from datetime import datetime, timedelta
+    try:
+        from zoneinfo import ZoneInfo
+        fuso = ZoneInfo("America/Sao_Paulo")
+    except Exception:
+        return None, None
+    agora = datetime.now(fuso)
+    candidatos = []
+    for h in horarios or []:
+        m = re.match(r"^(\d{1,2}):(\d{2})$", str(h or ""))
+        if not m:
+            continue
+        for dia in (0, 1):
+            cand = (agora + timedelta(days=dia)).replace(
+                hour=int(m.group(1)) % 24, minute=int(m.group(2)) % 60,
+                second=0, microsecond=0)
+            if cand > agora:
+                candidatos.append(cand)
+    if not candidatos:
+        return None, None
+    proxima = min(candidatos)
+    return proxima.isoformat(), (proxima - timedelta(hours=6)).isoformat()
+
+
+def serie_publica(serie):
+    config = json.loads(serie["config_json"]) if serie.get("config_json") else {}
+    proxima, previa = _proxima_postagem(
+        [config.get("horario_postagem_1"), config.get("horario_postagem_2")])
+    return {"id": serie["id"], "nome": serie["nome"], "config": config,
+            "proxima_postagem": proxima, "previa_em": previa,
+            "aviso_previa": "A prévia aparece seis horas antes da postagem.",
+            "criado_em": serie["criado_em"]}
+
+
+def validar_config_serie(dados, base=None):
+    """Valida/normaliza a configuração da série (telas de 20/12/2026)."""
+    cfg = dict(base or {})
+    def texto(chave, limite=300):
+        if chave in dados and dados[chave] is not None:
+            cfg[chave] = str(dados[chave]).strip()[:limite]
+    texto("nome_serie", 120)
+    texto("descricao_nicho", 1000)
+    texto("roteiro_exemplo", 4000)
+    for chave in ("horario_postagem_1", "horario_postagem_2"):
+        if chave in dados:
+            valor = str(dados[chave] or "").strip()
+            if valor and not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", valor):
+                raise contas.ErroConta(f"{chave} deve ser HH:MM (Brasília)")
+            cfg[chave] = valor
+    if "duracao_faixa" in dados and dados["duracao_faixa"]:
+        faixa = next((d for d in catalogo.DURACOES_SERIE
+                      if d["id"] == dados["duracao_faixa"]), None)
+        if not faixa:
+            raise contas.ErroConta("duracao_faixa inválida, use 30-40 ou 60-70")
+        cfg["duracao_faixa"] = faixa["id"]
+    if "nicho_serie" in dados and dados["nicho_serie"]:
+        if not catalogo.nicho_serie_por_id(str(dados["nicho_serie"])):
+            raise contas.ErroConta("nicho_serie inválido, veja GET /catalogo")
+        cfg["nicho_serie"] = str(dados["nicho_serie"])
+    if "idioma" in dados and dados["idioma"]:
+        if not catalogo.idioma_por_id(str(dados["idioma"])):
+            raise contas.ErroConta("idioma inválido, use pt-BR, en-US ou es")
+        cfg["idioma"] = str(dados["idioma"])
+    if "voz" in dados and dados["voz"]:
+        if not catalogo.voz_por_id(str(dados["voz"])):
+            raise contas.ErroConta("voz inválida, veja GET /catalogo")
+        cfg["voz"] = str(dados["voz"])
+    if "estilo" in dados and dados["estilo"]:
+        if not catalogo.estilo_por_id(str(dados["estilo"])):
+            raise contas.ErroConta("estilo inválido, veja GET /catalogo")
+        cfg["estilo"] = str(dados["estilo"])
+    if "musicas" in dados and dados["musicas"] is not None:
+        musicas = dados["musicas"]
+        if isinstance(musicas, str):
+            musicas = [musicas]
+        if not isinstance(musicas, list):
+            raise contas.ErroConta("musicas deve ser uma lista")
+        for mid in musicas:
+            if not catalogo.musica_por_id(str(mid)):
+                raise contas.ErroConta(f"música inválida: {mid}")
+        cfg["musicas"] = [str(m) for m in musicas]
+    if "volume_musica" in dados and dados["volume_musica"] is not None:
+        try:
+            volume = int(dados["volume_musica"])
+        except (TypeError, ValueError):
+            raise contas.ErroConta("volume_musica deve ser número de 0 a 100") from None
+        if not 0 <= volume <= 100:
+            raise contas.ErroConta("volume_musica entre 0 e 100")
+        cfg["volume_musica"] = volume
+    if "estilo_legenda" in dados and dados["estilo_legenda"]:
+        if not catalogo.legenda_por_id(str(dados["estilo_legenda"])):
+            raise contas.ErroConta("estilo_legenda inválido, veja GET /catalogo")
+        cfg["estilo_legenda"] = str(dados["estilo_legenda"])
+    for chave in ("glitch", "abertura_animada", "legenda"):
+        if chave in dados and dados[chave] is not None:
+            cfg[chave] = bool(dados[chave])
+    return cfg
 
 
 # ------------------------------------------------------------------- fila
@@ -128,12 +261,21 @@ def processar(job):
     os.makedirs(pasta, exist_ok=True)
     voz = catalogo.voz_por_id(job["voz"])
     estilo = catalogo.estilo_por_id(job["estilo"])
+    cfg = json.loads(job["config_json"]) if job.get("config_json") else {}
     custo_real = 0.0
     try:
-        n_frases = 5 if job["duracao"] <= 35 else 6 if job["duracao"] <= 50 else 8
+        faixa = next((d for d in catalogo.DURACOES_SERIE
+                      if d["id"] == cfg.get("duracao_faixa")), None)
+        n_frases = faixa["frases"] if faixa else (
+            5 if job["duracao"] <= 35 else 6 if job["duracao"] <= 50 else 8)
 
         atualizar(job_id, status="gerando", etapa="roteiro")
-        frases, custo = provedores.gerar_roteiro(job["tema"], job["nicho"], n_frases)
+        frases, custo = provedores.gerar_roteiro(
+            job["tema"], cfg.get("nicho_serie") or job["nicho"], n_frases,
+            idioma=cfg.get("idioma") or "pt-BR",
+            descricao_nicho=cfg.get("descricao_nicho") or "",
+            roteiro_exemplo=cfg.get("roteiro_exemplo") or "",
+            nome_serie=cfg.get("nome_serie") or "")
         custo_real += custo
         caracteres = sum(len(f) for f in frases)
         atualizar(job_id, roteiro=json.dumps(frases, ensure_ascii=False),
@@ -151,13 +293,23 @@ def processar(job):
         audios = []
         for i, frase in enumerate(frases):
             destino = os.path.join(pasta, f"frase{i + 1}.mp3")
-            arquivo, custo = provedores.gerar_voz(frase, voz, destino)
+            arquivo, custo = provedores.gerar_voz(frase, voz, destino, idioma=cfg.get("idioma") or "pt-BR")
             custo_real += custo
             audios.append(arquivo)
 
         atualizar(job_id, etapa="montagem")
+        musicas = cfg.get("musicas")
+        if musicas is None:  # job antigo, sem config: trilha padrão de antes
+            musicas = ["piano-de-terror"]
         video, duracao_video = pipeline.montar(
-            frases, imagens, audios, voz, pasta, com_legenda=bool(job["legenda"]))
+            frases, imagens, audios, voz, pasta, com_legenda=bool(job["legenda"]),
+            opcoes={"musicas": musicas,
+                    "musicas_nomes": [(catalogo.musica_por_id(m) or {}).get("nome", m)
+                                      for m in musicas],
+                    "volume_musica": cfg.get("volume_musica", 15),
+                    "estilo_legenda": cfg.get("estilo_legenda") or "majestoso",
+                    "glitch": cfg.get("glitch", False),
+                    "abertura_animada": cfg.get("abertura_animada", False)})
 
         atualizar(job_id, status="pronto", etapa="pronto", video=video,
                   duracao_video=duracao_video, custo_real_brl=round(custo_real, 2), erro=None)
@@ -202,7 +354,7 @@ class Manipulador(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.end_headers()
 
@@ -260,6 +412,8 @@ class Manipulador(BaseHTTPRequestHandler):
             if caminho == "/me":
                 usuario = self.usuario_obrigatorio()
                 return self.responder(200, {"usuario": contas.usuario_publico(usuario)})
+            if caminho == "/zernio":
+                return self.ver_zernio()
             if caminho == "/me/videos":
                 usuario = self.usuario_obrigatorio()
                 with banco() as con:
@@ -280,7 +434,31 @@ class Manipulador(BaseHTTPRequestHandler):
                         linhas = con.execute(
                             "SELECT * FROM jobs ORDER BY criado_em DESC LIMIT 50").fetchall()
                 return self.responder(200, {"jobs": [job_publico(dict(l)) for l in linhas]})
+            if caminho == "/series":
+                usuario = self.usuario_atual()
+                if exigir_login() and not usuario:
+                    raise contas.ErroConta("faça login para continuar", 401)
+                with banco() as con:
+                    if usuario:
+                        linhas = con.execute(
+                            "SELECT * FROM series WHERE usuario_id=? ORDER BY atualizado_em DESC",
+                            (usuario["id"],)).fetchall()
+                    else:
+                        linhas = con.execute(
+                            "SELECT * FROM series ORDER BY atualizado_em DESC LIMIT 50").fetchall()
+                return self.responder(200, {"series": [serie_publica(dict(l)) for l in linhas]})
             partes = caminho.split("/")
+            if len(partes) == 3 and partes[1] == "series":
+                with banco() as con:
+                    linha = con.execute("SELECT * FROM series WHERE id=?",
+                                        (partes[2],)).fetchone()
+                if not linha:
+                    return self.responder(404, {"erro": "série não encontrada"})
+                serie = dict(linha)
+                usuario = self.usuario_atual()
+                if exigir_login() and (not usuario or serie.get("usuario_id") != usuario["id"]):
+                    return self.responder(404, {"erro": "série não encontrada"})
+                return self.responder(200, serie_publica(serie))
             if len(partes) == 3 and partes[1] == "jobs":
                 job = buscar(partes[2])
                 if not job or not self.pode_ver(job, self.usuario_atual()):
@@ -288,7 +466,10 @@ class Manipulador(BaseHTTPRequestHandler):
                 return self.responder(200, job_publico(job))
             if len(partes) == 4 and partes[1] == "jobs" and partes[3] == "video":
                 job = buscar(partes[2])
-                if not job or not self.pode_ver(job, self.usuario_atual()):
+                chave = self.path.partition("?k=")[2]
+                link_ok = bool(job) and hmac.compare_digest(
+                    chave.encode(), assinar_video(job["id"]).encode())
+                if not job or not (link_ok or self.pode_ver(job, self.usuario_atual())):
                     return self.responder(404, {"erro": "job não encontrado"})
                 if job["status"] != "pronto" or not job["video"] \
                         or not os.path.exists(job["video"]):
@@ -338,13 +519,70 @@ class Manipulador(BaseHTTPRequestHandler):
                 return self.criar_assinatura()
             if caminho == "/assinatura/cancelar":
                 return self.cancelar_assinatura()
+            if caminho == "/zernio":
+                return self.ligar_zernio()
+            if caminho == "/zernio/desconectar":
+                return self.desligar_zernio()
+            partes = caminho.split("/")
+            if len(partes) == 4 and partes[1] == "jobs" and partes[3] == "agendar":
+                return self.agendar_job(partes[2])
             if caminho == "/webhooks/asaas":
                 return self.webhook_asaas()
             if caminho == "/jobs":
                 return self.criar_job()
+            if caminho == "/series":
+                return self.criar_serie()
             return self.responder(404, {"erro": "rota não encontrada"})
         except contas.ErroConta as e:
             return self.responder(e.codigo, {"erro": str(e)})
+
+    def do_PUT(self):
+        caminho = self.path.split("?")[0].rstrip("/") or "/"
+        try:
+            partes = caminho.split("/")
+            if len(partes) == 3 and partes[1] == "series":
+                dados = self.ler_json()
+                usuario = self.usuario_atual()
+                if exigir_login() and not usuario:
+                    raise contas.ErroConta("faça login para continuar", 401)
+                with TRAVA, banco() as con:
+                    linha = con.execute("SELECT * FROM series WHERE id=?",
+                                        (partes[2],)).fetchone()
+                    if not linha:
+                        return self.responder(404, {"erro": "série não encontrada"})
+                    serie = dict(linha)
+                    if exigir_login() and serie.get("usuario_id") != usuario["id"]:
+                        return self.responder(404, {"erro": "série não encontrada"})
+                    base = json.loads(serie["config_json"]) if serie["config_json"] else {}
+                    cfg = validar_config_serie(dados, base)
+                    nome = cfg.get("nome_serie") or serie["nome"]
+                    con.execute(
+                        "UPDATE series SET nome=?, config_json=?, atualizado_em=? WHERE id=?",
+                        (nome, json.dumps(cfg, ensure_ascii=False), time.time(), partes[2]))
+                    linha = con.execute("SELECT * FROM series WHERE id=?",
+                                        (partes[2],)).fetchone()
+                return self.responder(200, serie_publica(dict(linha)))
+            return self.responder(404, {"erro": "rota não encontrada"})
+        except contas.ErroConta as e:
+            return self.responder(e.codigo, {"erro": str(e)})
+
+    def criar_serie(self):
+        dados = self.ler_json()
+        usuario = self.usuario_atual()
+        if exigir_login() and not usuario:
+            raise contas.ErroConta("faça login para criar série", 401)
+        cfg = validar_config_serie(dados)
+        nome = cfg.get("nome_serie") or "Minha série"
+        serie_id = uuid.uuid4().hex[:12]
+        agora = time.time()
+        with TRAVA, banco() as con:
+            con.execute(
+                "INSERT INTO series (id, usuario_id, nome, config_json, criado_em, atualizado_em)"
+                " VALUES (?,?,?,?,?,?)",
+                (serie_id, usuario["id"] if usuario else None, nome,
+                 json.dumps(cfg, ensure_ascii=False), agora, agora))
+            linha = con.execute("SELECT * FROM series WHERE id=?", (serie_id,)).fetchone()
+        return self.responder(201, serie_publica(dict(linha)))
 
     def criar_job(self):
         dados = self.ler_json()
@@ -352,26 +590,52 @@ class Manipulador(BaseHTTPRequestHandler):
         if exigir_login() and not usuario:
             raise contas.ErroConta("faça login para gerar vídeo", 401)
 
+        # configuração da série: inline no job ou vinda de serie_id salvo
+        cfg = {}
+        if dados.get("serie_id"):
+            with banco() as con:
+                linha = con.execute("SELECT * FROM series WHERE id=?",
+                                    (str(dados["serie_id"]),)).fetchone()
+            if not linha:
+                raise contas.ErroConta("série não encontrada", 404)
+            serie = dict(linha)
+            if exigir_login() and (not usuario or serie.get("usuario_id") != usuario["id"]):
+                raise contas.ErroConta("série não encontrada", 404)
+            cfg = json.loads(serie["config_json"]) if serie["config_json"] else {}
+        cfg = validar_config_serie(dados, cfg)
+
         tema = str(dados.get("tema", "")).strip()
-        nicho = str(dados.get("nicho", "terror")).strip()
-        voz_id = str(dados.get("voz", "narrador-sombrio")).strip()
-        estilo_id = str(dados.get("estilo", "camera-de-seguranca")).strip()
+        nicho = str(dados.get("nicho") or cfg.get("nicho_serie") or "terror").strip()
+        voz_id = str(dados.get("voz") or cfg.get("voz") or "rafael").strip()
+        estilo_id = str(dados.get("estilo") or cfg.get("estilo") or "terror-ilustrado").strip()
+        faixa = next((d for d in catalogo.DURACOES_SERIE
+                      if d["id"] == cfg.get("duracao_faixa")), None)
         try:
-            duracao = int(dados.get("duracao", 45))
+            duracao = int(dados.get("duracao") or (faixa["segundos"] if faixa else 35))
         except (TypeError, ValueError):
             raise contas.ErroConta("duracao deve ser número de segundos") from None
-        legenda = 1 if dados.get("legenda", True) else 0
+        legenda = 1 if dados.get("legenda", cfg.get("legenda", True)) else 0
+        cfg.setdefault("idioma", "pt-BR")
+        cfg.setdefault("musicas", ["piano-de-terror"])
+        cfg.setdefault("volume_musica", 15)
+        cfg.setdefault("estilo_legenda", "majestoso")
 
         if not tema:
             raise contas.ErroConta("tema é obrigatório")
-        if nicho not in catalogo.NICHOS:
-            raise contas.ErroConta(f"nicho inválido, use um de {catalogo.NICHOS}")
+        if nicho not in catalogo.NICHOS and not catalogo.nicho_serie_por_id(nicho):
+            raise contas.ErroConta(
+                f"nicho inválido, use um de {catalogo.NICHOS} ou um nicho_serie do catálogo")
         if not catalogo.voz_por_id(voz_id):
             raise contas.ErroConta("voz inválida, veja GET /catalogo")
         if not catalogo.estilo_por_id(estilo_id):
             raise contas.ErroConta("estilo inválido, veja GET /catalogo")
         if not 15 <= duracao <= 90:
             raise contas.ErroConta("duracao entre 15 e 90 segundos")
+        plano = planos.plano_por_id(usuario.get("plano")) if usuario else None
+        limite = plano.get("duracao_max") if plano else None
+        if limite and (duracao > limite or (faixa and faixa["segundos"] > limite)):
+            raise contas.ErroConta(
+                f"o plano {plano['nome']} gera vídeos de até {limite} segundos")
 
         job_id = uuid.uuid4().hex[:12]
         agora = time.time()
@@ -384,11 +648,12 @@ class Manipulador(BaseHTTPRequestHandler):
                 debitado = 1
             con.execute(
                 "INSERT INTO jobs (id, tema, nicho, voz, estilo, duracao, legenda,"
-                " status, etapa, criado_em, atualizado_em, usuario_id, credito_debitado)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " status, etapa, criado_em, atualizado_em, usuario_id, credito_debitado,"
+                " config_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (job_id, tema, nicho, voz_id, estilo_id, duracao, legenda,
                  "na_fila", "na_fila", agora, agora,
-                 usuario["id"] if usuario else None, debitado))
+                 usuario["id"] if usuario else None, debitado,
+                 json.dumps(cfg, ensure_ascii=False)))
         return self.responder(201, job_publico(buscar(job_id)))
 
     # ----------------------------------------------------------- Asaas
@@ -399,6 +664,8 @@ class Manipulador(BaseHTTPRequestHandler):
         if not plano:
             raise contas.ErroConta(
                 "plano inválido, use um de " + ", ".join(planos.PLANOS))
+        if plano.get("em_breve"):
+            raise contas.ErroConta(f"o plano {plano['nome']} ainda não está à venda", 409)
         if not asaas.configurado():
             return self.responder(
                 503, {"erro": "pagamento ainda não ligado: falta conta Asaas"})
@@ -411,13 +678,20 @@ class Manipulador(BaseHTTPRequestHandler):
                 cliente_id = cliente["id"]
             assinatura_id = usuario.get("asaas_subscription_id")
             status = usuario.get("assinatura_status") or ""
-            if assinatura_id and usuario.get("plano") == plano["id"] \
+            if assinatura_id and usuario.get("plano_assinatura") == plano["id"] \
                     and status != "cancelada":
                 assinatura = asaas.buscar_assinatura(assinatura_id)  # reusa a atual
                 status = assinatura.get("status", status)
             else:
+                antiga = assinatura_id if status != "cancelada" else None
                 assinatura = asaas.criar_assinatura(cliente_id, plano, usuario["email"])
                 assinatura_id = assinatura["id"]
+                if antiga:  # troca de plano: não deixa duas cobranças
+                    try:
+                        asaas.cancelar_assinatura(antiga)
+                    except asaas.ErroAsaas:
+                        asaas.cancelar_assinatura(assinatura_id)
+                        raise
                 status = assinatura.get("status", "ACTIVE")
             invoice_url, status_fatura = None, None
             try:
@@ -429,7 +703,7 @@ class Manipulador(BaseHTTPRequestHandler):
         with TRAVA, banco() as con:
             con.execute(
                 "UPDATE usuarios SET asaas_customer_id=?, asaas_subscription_id=?,"
-                " plano=?, assinatura_status=? WHERE id=?",
+                " plano_assinatura=?, assinatura_status=? WHERE id=?",
                 (cliente_id, assinatura_id, plano["id"],
                  "ativa" if status_fatura in ("CONFIRMED", "RECEIVED") else "pendente",
                  usuario["id"]))
@@ -439,6 +713,88 @@ class Manipulador(BaseHTTPRequestHandler):
             "assinatura_id": assinatura_id, "status": status,
             "status_fatura": status_fatura, "invoiceUrl": invoice_url,
         })
+
+    # ----------------------------------------------------------- Zernio
+    def ver_zernio(self):
+        usuario = self.usuario_obrigatorio()
+        saida = {"disponivel": zernio.disponivel(), "conectado": False, "contas": []}
+        if saida["disponivel"] and usuario.get("zernio_chave"):
+            saida["conectado"] = True
+            try:
+                saida["contas"] = zernio.contas(zernio.decifrar(usuario["zernio_chave"]))
+            except zernio.ErroZernio as e:
+                saida["aviso"] = str(e)
+        return self.responder(200, saida)
+
+    def ligar_zernio(self):
+        usuario = self.usuario_obrigatorio()
+        if not zernio.disponivel():
+            return self.responder(503, {"erro": "agendamento ainda não ligado no servidor"})
+        chave = str(self.ler_json().get("chave", "")).strip()
+        if not chave or not chave.isascii() or any(c.isspace() for c in chave):
+            raise contas.ErroConta("cole a chave da API do Zernio, sem espaços")
+        try:
+            lista = zernio.contas(chave)  # testa antes de guardar
+        except zernio.ErroZernio as e:
+            return self.responder(400, {"erro": str(e)})
+        with TRAVA, banco() as con:
+            con.execute("UPDATE usuarios SET zernio_chave=? WHERE id=?",
+                        (zernio.cifrar(chave), usuario["id"]))
+        return self.responder(200, {"disponivel": True, "conectado": True, "contas": lista})
+
+    def desligar_zernio(self):
+        usuario = self.usuario_obrigatorio()
+        with TRAVA, banco() as con:
+            con.execute("UPDATE usuarios SET zernio_chave=NULL WHERE id=?", (usuario["id"],))
+        return self.responder(200, {"conectado": False})
+
+    def agendar_job(self, job_id):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        usuario = self.usuario_obrigatorio()
+        dados = self.ler_json()
+        job = buscar(job_id)
+        if not job or job.get("usuario_id") != usuario["id"]:
+            return self.responder(404, {"erro": "vídeo não encontrado"})
+        if job["status"] != "pronto" or not job["video"] or not os.path.exists(job["video"]):
+            raise contas.ErroConta("este vídeo não está mais disponível no servidor")
+        if not zernio.disponivel() or not usuario.get("zernio_chave"):
+            raise contas.ErroConta("conecte seu Zernio em Minha conta")
+        fuso = ZoneInfo("America/Sao_Paulo")
+        try:
+            quando = datetime.strptime(str(dados.get("quando")), "%Y-%m-%dT%H:%M")
+        except ValueError:
+            raise contas.ErroConta("escolha o dia e a hora") from None
+        if quando.replace(tzinfo=fuso) <= datetime.now(fuso):
+            raise contas.ErroConta("escolha um horário no futuro")
+        legenda = str(dados.get("legenda", "")).strip()[:2000]
+        titulo = str(dados.get("titulo") or job["tema"]).strip()[:100]
+        tiktok = dados.get("tiktok") or {}
+        try:
+            chave = zernio.decifrar(usuario["zernio_chave"])
+            ids = set(dados.get("contas") or [])
+            escolhidas = [c for c in zernio.contas(chave) if c["id"] in ids]
+            if not escolhidas:
+                raise contas.ErroConta("marque pelo menos uma rede")
+            if any(c["rede"] == "tiktok" for c in escolhidas) and not (
+                    tiktok.get("aceito") is True and tiktok.get("privacidade")):
+                raise contas.ErroConta("no TikTok, escolha quem pode ver e marque o aceite")
+            with TRAVA, banco() as con:  # reserva: clique duplo não agenda duas vezes
+                livre = con.execute(
+                    "UPDATE jobs SET agendado_para=? WHERE id=? AND agendado_para IS NULL",
+                    (str(dados["quando"]), job_id)).rowcount == 1
+            if not livre:
+                raise contas.ErroConta("este vídeo já foi agendado", 409)
+            try:
+                url = zernio.enviar_video(chave, job["video"])
+                zernio.agendar(chave, url, str(dados["quando"]) + ":00", legenda, titulo,
+                               escolhidas, tiktok, f"{job_id}-{dados['quando']}")
+            except Exception:
+                atualizar(job_id, agendado_para=None)
+                raise
+        except zernio.ErroZernio as e:
+            return self.responder(502, {"erro": str(e)})
+        return self.responder(201, {"agendado_para": str(dados["quando"])})
 
     def cancelar_assinatura(self):
         usuario = self.usuario_obrigatorio()
@@ -475,7 +831,7 @@ class Manipulador(BaseHTTPRequestHandler):
 
     def webhook_asaas(self):
         esperado = os.environ.get("ASAAS_WEBHOOK_TOKEN", "").strip()
-        if esperado and self.headers.get("asaas-access-token", "") != esperado:
+        if not esperado or self.headers.get("asaas-access-token", "") != esperado:
             return self.responder(401, {"erro": "token do webhook inválido"})
         dados = self.ler_json()
         evento = str(dados.get("event", ""))
@@ -485,8 +841,9 @@ class Manipulador(BaseHTTPRequestHandler):
                 usuario = self._usuario_do_evento(con, pagamento)
                 if not usuario:
                     return self.responder(200, {"ok": True, "ignorado": "usuário não achado"})
-                plano = planos.plano_por_id(usuario.get("plano")) \
-                    or planos.plano_por_valor(pagamento.get("value"))
+                # vale o que foi pago, não o último botão clicado
+                plano = planos.plano_por_valor(pagamento.get("value")) \
+                    or planos.plano_por_id(usuario.get("plano"))
                 if not plano:
                     return self.responder(200, {"ok": True, "ignorado": "plano não achado"})
                 creditou = contas.creditar_pagamento(
@@ -498,7 +855,8 @@ class Manipulador(BaseHTTPRequestHandler):
             if evento in ("SUBSCRIPTION_DELETED", "SUBSCRIPTION_INACTIVATED"):
                 assinatura = dados.get("subscription") or {}
                 usuario = self._usuario_do_evento(con, assinatura)
-                if usuario:
+                # aviso da assinatura antiga (troca de plano) não cancela a nova
+                if usuario and assinatura.get("id") in (None, usuario.get("asaas_subscription_id")):
                     contas.marcar_assinatura_cancelada(con, usuario)
                 return self.responder(200, {"ok": True, "assinatura_status": "cancelada"})
         return self.responder(200, {"ok": True, "ignorado": evento or "sem evento"})

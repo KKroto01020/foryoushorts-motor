@@ -5,7 +5,10 @@ faixa tv BT.709, AAC 48 kHz estéreo, faststart.
 """
 import os
 import subprocess
+import math
+import struct
 import textwrap
+import wave
 
 
 def duracao(arquivo):
@@ -22,8 +25,30 @@ def _ts(t):
     return f"{h}:{m:02d}:{s:05.2f}"
 
 
-def _legenda_ass(frases, segmentos, total, destino, com_legenda=True):
-    cabecalho = """[Script Info]
+# Estilos de legenda das telas (20/12/2026). Cores ASS em &HAABBGGRR.
+_ESTILOS_LEGENDA = {
+    # id: (fonte, tamanho, primaria, secundaria, contorno, fundo, bold, italic, borderstyle, outline, shadow, spacing, angle, maiusculas)
+    "traco-forte": ("DejaVu Sans", 64, "&H00FFFFFF", "&H000000FF", "&H00000000", "&H96000000", -1, 0, 1, 9, 3, 0, 0, True),
+    "destaque-vermelho": ("DejaVu Sans", 60, "&H00FFFFFF", "&H000000FF", "&H00000000", "&H96000000", -1, 0, 1, 6, 2, 0, 0, True),
+    "suave": ("DejaVu Sans", 56, "&H00FFFFFF", "&H000000FF", "&H66000000", "&H66000000", 0, 0, 1, 2, 4, 1, 0, False),
+    "karaoke": ("DejaVu Sans", 60, "&H00FFFFFF", "&H00B43D8B", "&H00000000", "&H008B3DFF", -1, 0, 3, 6, 0, 0, 0, True),
+    "majestoso": ("DejaVu Serif", 58, "&H00FFFFFF", "&H000000FF", "&H0000C8FF", "&H96000000", -1, 0, 1, 5, 3, 2, 0, True),
+    "fera": ("DejaVu Sans", 64, "&H00FFFFFF", "&H000000FF", "&H00000000", "&H96000000", -1, -1, 1, 8, 4, 0, -4, True),
+    "elegante": ("DejaVu Serif", 54, "&H00F5EFE6", "&H000000FF", "&H66000000", "&H66000000", 0, 0, 1, 2, 2, 3, 0, True),
+    "pixel": ("DejaVu Sans Mono", 50, "&H00FFFFFF", "&H000000FF", "&H00000000", "&H96000000", -1, 0, 1, 6, 0, 4, 0, True),
+}
+
+
+def _esc_ass(texto):
+    return texto.replace("{", "(").replace("}", ")").replace("\\", "/")
+
+
+def _legenda_ass(frases, segmentos, total, destino, com_legenda=True,
+                 estilo_legenda="majestoso", credito=""):
+    cfg = _ESTILOS_LEGENDA.get(estilo_legenda, _ESTILOS_LEGENDA["majestoso"])
+    (fonte, tam, prim, sec, cont, fundo, bold, ital, borda, outline,
+     shadow, spacing, angle, maiusc) = cfg
+    cabecalho = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
@@ -31,7 +56,7 @@ WrapStyle: 2
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,DejaVu Sans,64,&H00FFFFFF,&H000000FF,&H00000000,&H96000000,-1,0,0,0,100,100,0,0,1,5,2,2,60,60,430,1
+Style: Cap,{fonte},{tam},{prim},{sec},{cont},{fundo},{bold},{ital},0,0,100,100,{spacing},{angle},{borda},{outline},{shadow},2,60,60,430,1
 Style: Cred,DejaVu Sans,30,&H00CCCCCC,&H000000FF,&H00000000,&H96000000,0,0,0,0,100,100,0,0,1,3,1,2,40,40,60,1
 
 [Events]
@@ -41,54 +66,194 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if com_legenda:
         t = 0.0
         for frase, seg in zip(frases, segmentos):
-            texto = "\\N".join(textwrap.wrap(frase, width=26)[:4])
-            linhas.append(f"Dialogue: 0,{_ts(t + 0.15)},{_ts(t + seg - 0.1)},Cap,,0,0,0,,{texto}\n")
+            texto = frase.upper() if maiusc else frase
+            ini, fim = t + 0.12, t + seg - 0.08
+            palavras = texto.split()
+            if estilo_legenda == "karaoke" and palavras:
+                # destaque palavra a palavra via tags \k (centissegundos)
+                pesos = [max(2, len(p)) for p in palavras]
+                dur_cs = max(10, int((fim - ini) * 100))
+                partes, usado = [], 0
+                for i, (pal, peso) in enumerate(zip(palavras, pesos)):
+                    cs = dur_cs - usado if i == len(palavras) - 1 else max(8, int(dur_cs * peso / sum(pesos)))
+                    usado += cs
+                    partes.append(r"{\k%d}%s" % (cs, _esc_ass(pal)))
+                corpo = " ".join(partes)
+                corpo = r"\N".join(textwrap.wrap(corpo, width=34)[:4])
+                linhas.append(f"Dialogue: 0,{_ts(ini)},{_ts(fim)},Cap,,0,0,0,,{corpo}\n")
+            elif estilo_legenda == "destaque-vermelho" and palavras:
+                # um evento por palavra: a palavra falada fica vermelha
+                pesos = [max(2, len(p)) for p in palavras]
+                total_peso = sum(pesos)
+                cursor = ini
+                for i, (pal, peso) in enumerate(zip(palavras, pesos)):
+                    dur = (fim - ini) * peso / total_peso
+                    marcadas = [
+                        r"{\c&H0000FF&}" + _esc_ass(p) + r"{\c&H00FFFFFF&}"
+                        if j == i else _esc_ass(p)
+                        for j, p in enumerate(palavras)]
+                    corpo = r"\N".join(textwrap.wrap(" ".join(marcadas), width=40)[:4])
+                    linhas.append(
+                        f"Dialogue: 0,{_ts(cursor)},{_ts(min(fim, cursor + dur))},Cap,,0,0,0,,{corpo}\n")
+                    cursor += dur
+            else:
+                largura = max(14, int(940 / (tam * 0.60 + spacing)))
+                corpo = r"\N".join(textwrap.wrap(_esc_ass(texto), width=largura)[:5])
+                linhas.append(f"Dialogue: 0,{_ts(ini)},{_ts(fim)},Cap,,0,0,0,,{corpo}\n")
             t += seg
-    linhas.append(
-        f"Dialogue: 0,{_ts(max(0, total - 3.5))},{_ts(total)},Cred,,0,0,0,,"
-        "Trilha: ambiente gerado pelo motor\n")
+    if credito:
+        linhas.append(
+            f"Dialogue: 0,{_ts(max(0, total - 3.5))},{_ts(total)},Cred,,0,0,0,,"
+            f"{_esc_ass(credito)}\n")
     with open(destino, "w", encoding="utf-8") as f:
         f.writelines(linhas)
     return destino
 
 
-def _trilha_ambiente(destino, total):
-    """Drone tenso gerado na máquina (sem direito autoral): grave + ruído filtrado."""
-    cmd = ["ffmpeg", "-y", "-v", "error",
-           "-f", "lavfi", "-i", f"sine=frequency=55:duration={total:.2f}",
-           "-f", "lavfi", "-i", f"anoisesrc=color=brown:duration={total:.2f}:amplitude=0.5",
-           "-filter_complex",
-           "[0:a]volume=0.5[a];[1:a]lowpass=f=220,volume=0.7[b];"
-           "[a][b]amix=inputs=2:duration=first,aresample=48000[out]",
-           "-map", "[out]", destino]
-    subprocess.run(cmd, check=True, capture_output=True, text=True)
+# Músicas de fundo das telas: trilhas procedurais geradas aqui (sem
+# copyright, sem arquivo externo). Cada nome = padrão de notas/onda.
+# nota = frequência Hz; (freq, duração_relativa, ganho)
+_TRILHAS = {
+    "melodia-sinistra": ("sine", [(220.0, 2, .5), (207.65, 2, .5), (196.0, 2, .45),
+                                  (185.0, 3, .5), (220.0, 2, .4), (164.81, 4, .5)]),
+    "piano-de-terror": ("piano", [(110.0, 1, .8), (110.0, 1, .7), (116.54, 1, .8),
+                                  (110.0, 2, .7), (98.0, 1, .8), (103.83, 1, .7),
+                                  (110.0, 3, .8)]),
+    "misterio-sem-solucao": ("sine", [(261.63, 2, .4), (246.94, 2, .4), (233.08, 2, .4),
+                                      (220.0, 4, .45), (207.65, 2, .35), (196.0, 4, .4)]),
+    "8-bit-lento": ("square", [(220.0, 1, .35), (261.63, 1, .35), (311.13, 1, .35),
+                               (261.63, 1, .3), (196.0, 1, .35), (220.0, 2, .35)]),
+    "calmaria-antes-da-tempestade": ("sine", [(196.0, 3, .35), (246.94, 3, .35),
+                                              (293.66, 3, .4), (246.94, 3, .35),
+                                              (220.0, 4, .45)]),
+    "sinfonia-epica": ("piano", [(130.81, 2, .7), (196.0, 2, .6), (261.63, 2, .65),
+                                 (329.63, 2, .6), (392.0, 3, .7), (329.63, 2, .55),
+                                 (261.63, 4, .65)]),
+}
+_TEMPO_NOTA = 0.55  # segundos por unidade de duração
+
+
+def _amostra_trilha(musica_id, total, sr=48000):
+    """Amostras float -1..1 da trilha, com drone grave por baixo."""
+    onda, notas = _TRILHAS.get(musica_id, _TRILHAS["piano-de-terror"])
+    n = int(total * sr)
+    ciclo = sum(d for _, d, _ in notas) * _TEMPO_NOTA
+    amostras = [0.0] * n
+    for i in range(n):
+        t = i / sr
+        pos = t % ciclo
+        cursor, freq, ganho, inicio = 0.0, notas[0][0], notas[0][2], 0.0
+        for f, d, g in notas:
+            if pos < cursor + d * _TEMPO_NOTA:
+                freq, ganho, inicio = f, g, cursor
+                break
+            cursor += d * _TEMPO_NOTA
+        local = pos - inicio
+        fase = 2 * math.pi * freq * local
+        if onda == "square":
+            v = 0.6 if math.sin(fase) >= 0 else -0.6
+            v += 0.25 * math.sin(fase * 2)
+        elif onda == "piano":  # harmônicos com queda, imita tecla
+            queda = math.exp(-2.2 * local)
+            v = queda * (math.sin(fase) + 0.5 * math.sin(fase * 2)
+                         + 0.25 * math.sin(fase * 3))
+        else:
+            v = math.sin(fase) + 0.3 * math.sin(fase * 2)
+        drone = 0.35 * math.sin(2 * math.pi * 55 * t)
+        tremolo = 0.85 + 0.15 * math.sin(2 * math.pi * 0.25 * t)
+        amostras[i] = (v * ganho + drone) * tremolo * 0.55
+    return amostras
+
+
+def _trilha_musicas(destino, total, musicas):
+    """Gera a trilha: várias selecionadas tocam em sequência (trechos
+    iguais com crossfade curto), como uma seleção do acervo."""
+    sr = 48000
+    if not musicas:
+        return None
+    if len(musicas) == 1:
+        amostras = _amostra_trilha(musicas[0], total, sr)
+    else:
+        amostras = [0.0] * int(total * sr)
+        trecho = total / len(musicas)
+        fade = int(0.4 * sr)
+        for k, mid in enumerate(musicas):
+            parte = _amostra_trilha(mid, trecho + 0.4, sr)
+            base = int(k * trecho * sr)
+            for i, v in enumerate(parte):
+                idx = base + i
+                if idx >= len(amostras):
+                    break
+                ganho = 1.0
+                if k and i < fade:
+                    ganho = i / fade
+                if k < len(musicas) - 1 and i > len(parte) - fade:
+                    ganho = min(ganho, (len(parte) - i) / fade)
+                amostras[idx] += v * ganho
+    with wave.open(destino, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        quadros = b"".join(
+            struct.pack("<h", int(max(-1.0, min(1.0, v)) * 32767))
+            for v in amostras)
+        w.writeframes(quadros)
     return destino
 
 
-def montar(frases, imagens, audios, voz, pasta, com_legenda=True):
+def montar(frases, imagens, audios, voz, pasta, com_legenda=True, opcoes=None):
+    opcoes = opcoes or {}
+    musicas = [m for m in (opcoes.get("musicas") or []) if m in _TRILHAS]
+    volume_musica = max(0, min(100, int(opcoes.get("volume_musica", 15)))) / 100.0
+    estilo_legenda = opcoes.get("estilo_legenda") or "majestoso"
+    glitch = bool(opcoes.get("glitch"))
+    # Abertura animada (PREMIUM): SIMULAÇÃO sem IA de vídeo paga — zoom/pan
+    # bem mais forte nos 5 primeiros segundos da primeira cena. Trocar por
+    # provedor de vídeo pago quando houver (ver STATUS.md).
+    abertura = bool(opcoes.get("abertura_animada"))
     """Junta tudo e devolve (mp4, duração_segundos)."""
     pausa = voz.get("pausa_s", 0.7)
     segmentos = [duracao(a) + pausa for a in audios]
     total = sum(segmentos)
     n = len(frases)
 
-    ass = _legenda_ass(frases, segmentos, total, os.path.join(pasta, "legendas.ass"), com_legenda)
-    trilha = _trilha_ambiente(os.path.join(pasta, "trilha.wav"), total)
+    credito = ""
+    if musicas and volume_musica > 0:
+        nomes = ", ".join(opcoes.get("musicas_nomes") or musicas)
+        credito = f"Trilha: {nomes} (gerada pelo motor, livre)"
+    ass = _legenda_ass(frases, segmentos, total, os.path.join(pasta, "legendas.ass"),
+                       com_legenda, estilo_legenda=estilo_legenda, credito=credito)
+    trilha = _trilha_musicas(os.path.join(pasta, "trilha.wav"), total, musicas) \
+        if musicas and volume_musica > 0 else None
 
     entradas, filtros = [], []
     for img in imagens:
         entradas += ["-i", img]
     for aud in audios:
         entradas += ["-i", aud]
-    entradas += ["-i", trilha]
+    if trilha:
+        entradas += ["-i", trilha]
 
     pitch = voz.get("pitch", 1.0)
     for i in range(n):
         quadros = int(segmentos[i] * 30)
-        filtros.append(
+        if abertura and i == 0:
+            # 5s de movimento forte (simulação do premium), depois assenta
+            zoom = "if(lt(on,150),min(1+0.0028*on,1.42),1.42)"
+            pan_x = "iw/2-(iw/zoom/2)+if(lt(on,150),-40+on*0.55,42)"
+        else:
+            zoom = "min(1+0.0011*on,1.09)"
+            pan_x = "iw/2-(iw/zoom/2)"
+        if glitch and i > 0:
+            # tremor nos primeiros quadros da cena (troca de cena)
+            pan_x += "+if(lt(on,6),if(eq(mod(on,2),0),14,-14),0)"
+        filtro = (
             f"[{i}:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,"
-            f"zoompan=z='min(1+0.0011*on,1.09)':d={quadros}"
-            f":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,setsar=1[v{i}]")
+            f"zoompan=z='{zoom}':d={quadros}"
+            f":x='{pan_x}':y='ih/2-(ih/zoom/2)':s=1080x1920:fps=30,setsar=1")
+        if glitch and i > 0:
+            filtro += ",rgbashift=rh=10:bh=-10:enable='lt(t,0.2)'"
+        filtros.append(filtro + f"[v{i}]")
         filtros.append(
             f"[{n + i}:a]aresample=48000,rubberband=pitch={pitch},"
             f"apad=whole_dur={segmentos[i]:.3f},atrim=0:{segmentos[i]:.3f}[a{i}]")
@@ -97,14 +262,15 @@ def montar(frases, imagens, audios, voz, pasta, com_legenda=True):
     filtros.append(
         f"[vc]ass={ass},setparams=range=tv:color_primaries=bt709"
         ":color_trc=bt709:colorspace=bt709,format=yuv420p[vout]")
-    virada = sum(segmentos[:-2]) if n > 2 else total / 2
-    filtros.append(
-        f"[{2 * n}:a]atrim=0:{total:.3f},"
-        f"volume='if(lt(t,{virada:.2f}),0.10,0.20)':eval=frame,"
-        f"afade=t=out:st={max(0, total - 2):.2f}:d=2[trilha]")
-    filtros.append(
-        "[voz][trilha]amix=inputs=2:duration=first:dropout_transition=0,"
-        "volume=2.2,alimiter=limit=0.95[aout]")
+    if trilha:
+        filtros.append(
+            f"[{2 * n}:a]atrim=0:{total:.3f},volume={volume_musica:.3f},"
+            f"afade=t=out:st={max(0, total - 2):.2f}:d=2[trilha]")
+        filtros.append(
+            "[voz][trilha]amix=inputs=2:duration=first:dropout_transition=0,"
+            "volume=2.2,alimiter=limit=0.95[aout]")
+    else:  # sem música: só a voz
+        filtros.append("[voz]volume=1.1,alimiter=limit=0.95[aout]")
 
     saida = os.path.join(pasta, "video.mp4")
     cmd = ["ffmpeg", "-y", "-v", "error"] + entradas + [
