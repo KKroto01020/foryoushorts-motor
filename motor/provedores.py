@@ -195,9 +195,18 @@ def _prompt_roteiro(tema, nicho, n_frases, idioma="pt-BR",
         partes.append("Imite o estilo de narração deste roteiro de exemplo "
                       f"(sem copiar o conteúdo): {roteiro_exemplo[:1200]}")
     partes.append(
-        f"Exatamente {n_frases} frases curtas, uma por linha, sem numeração. "
-        "Primeira frase é gancho forte. Última frase é virada ou pergunta que puxa comentário. "
-        "Cada frase deve poder virar uma imagem. Sem emoji, sem título.")
+        "Regras: conte uma única história ou ideia, do começo ao fim, em que cada frase "
+        "leva à próxima. A primeira frase é o gancho: no máximo 12 palavras, com uma "
+        "situação concreta que dá vontade de saber o resto. Use detalhes específicos "
+        "(um lugar, um objeto, um horário) e mantenha os mesmos personagens. Aumente a "
+        "tensão ou a curiosidade a cada frase. A penúltima ou a última frase responde ao "
+        "gancho com uma virada que faz sentido. Frases faladas, simples, com no máximo "
+        "18 palavras. Evite clichês e frases vagas. Se o assunto for real (curiosidades, "
+        "história, ciência), não invente fatos, nomes, datas ou números.")
+    partes.append(
+        f"Responda só com o roteiro: exatamente {n_frases} frases, uma por linha, sem "
+        "numeração, sem título, sem emoji e sem explicação. Termine com a virada ou com "
+        "uma pergunta curta que puxa comentário. Cada frase deve poder virar uma imagem.")
     return " ".join(partes)
 
 
