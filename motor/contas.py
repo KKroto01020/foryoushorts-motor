@@ -168,7 +168,8 @@ def creditar_pagamento(con, pagamento_id, usuario, plano, valor, status):
         " VALUES (?,?,?,?,?,?)",
         (str(pagamento_id), usuario["id"], plano["id"], valor, status, time.time()))
     con.execute(
-        "UPDATE usuarios SET creditos=creditos+?, plano=?, assinatura_status='ativa'"
+        "UPDATE usuarios SET creditos=creditos+?, plano=?, assinatura_status='ativa',"
+        " premium_usados=0"
         " WHERE id=?",
         (plano["creditos"], plano["id"], usuario["id"]))
     return True

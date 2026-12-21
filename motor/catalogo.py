@@ -262,6 +262,13 @@ def legenda_por_id(lid):
     return next((l for l in ESTILOS_LEGENDA if l["id"] == lid), None)
 
 
+# Vozes e estilos premium (os de custo maior): só Pro (cota mensal) e Cinema IA.
+for _v in VOZES:
+    _v["premium"] = _v.get("custo_900_chars_brl", 0) >= 0.26
+for _e in ESTILOS:
+    _e["premium"] = _e.get("custo_imagem_brl", 0) >= 0.2
+
+
 def voz_por_id(vid):
     return next((v for v in VOZES if v["id"] == vid), None)
 
@@ -279,7 +286,8 @@ def catalogo_publico():
         "vozes_extras": [{k: v[k] for k in ("id", "nome", "genero", "perfil", "nicho", "provedor")}
                          for v in VOZES if not v.get("serie")],
         "estilos": [{**{k: e[k] for k in ("id", "nome", "nicho", "prompt_base")},
-                     "amostra": f"estilos/{e['id']}.jpg"} for e in ESTILOS],
+                     "amostra": f"estilos/{e['id']}.jpg", "premium": e["premium"]}
+                    for e in ESTILOS],
         "nichos": NICHOS,
         "nichos_serie": NICHOS_SERIE,
         "idiomas": [{k: i[k] for k in ("id", "nome")} for i in IDIOMAS],

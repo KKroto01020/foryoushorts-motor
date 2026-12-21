@@ -108,6 +108,10 @@ def iniciar_banco():
             id TEXT PRIMARY KEY, usuario_id INTEGER, nome TEXT,
             config_json TEXT, criado_em REAL, atualizado_em REAL)""")
         contas.criar_tabelas(con)
+        if "premium_usados" not in {l["name"] for l in con.execute("PRAGMA table_info(usuarios)")}:
+            con.execute("ALTER TABLE usuarios ADD COLUMN premium_usados INTEGER DEFAULT 0")
+        if "premium" not in {l["name"] for l in con.execute("PRAGMA table_info(jobs)")}:
+            con.execute("ALTER TABLE jobs ADD COLUMN premium INTEGER DEFAULT 0")
         if "plano_assinatura" not in {l["name"] for l in con.execute("PRAGMA table_info(usuarios)")}:
             con.execute("ALTER TABLE usuarios ADD COLUMN plano_assinatura TEXT")
         if "zernio_chave" not in {l["name"] for l in con.execute("PRAGMA table_info(usuarios)")}:
@@ -319,10 +323,13 @@ def processar(job):
                   duracao_video=duracao_video, custo_real_brl=round(custo_real, 2), erro=None)
     except Exception as e:  # erro fica registrado, crédito volta, fila continua
         with TRAVA, banco() as con:
-            atual = con.execute("SELECT usuario_id, credito_debitado FROM jobs WHERE id=?",
+            atual = con.execute("SELECT usuario_id, credito_debitado, premium FROM jobs WHERE id=?",
                                 (job_id,)).fetchone()
             if atual and atual["usuario_id"] and atual["credito_debitado"]:
                 contas.estornar_credito(con, atual["usuario_id"])
+                if atual["premium"]:
+                    con.execute("UPDATE usuarios SET premium_usados=MAX(premium_usados-1,0)"
+                                " WHERE id=?", (atual["usuario_id"],))
                 con.execute("UPDATE jobs SET credito_debitado=0 WHERE id=?", (job_id,))
         atualizar(job_id, status="erro", etapa="erro", erro=str(e)[:500],
                   custo_real_brl=round(custo_real, 2))
@@ -653,6 +660,12 @@ class Manipulador(BaseHTTPRequestHandler):
             raise contas.ErroConta(
                 f"o plano {plano['nome']} gera vídeos de até {limite} segundos")
 
+        # conta sem plano só tem crédito de teste (e-mails do dono): não limita
+        usa_premium = bool(plano and (catalogo.voz_por_id(voz_id)["premium"]
+                                      or catalogo.estilo_por_id(estilo_id)["premium"]))
+        if usa_premium and not plano["premium"]:
+            raise contas.ErroConta("os estilos realistas são do plano Pro", 403)
+
         job_id = uuid.uuid4().hex[:12]
         agora = time.time()
         with TRAVA, banco() as con:
@@ -670,6 +683,16 @@ class Manipulador(BaseHTTPRequestHandler):
                  "na_fila", "na_fila", agora, agora,
                  usuario["id"] if usuario else None, debitado,
                  json.dumps(cfg, ensure_ascii=False)))
+            if usa_premium:  # erro aqui desfaz também o débito do crédito
+                cur = con.execute(
+                    "UPDATE usuarios SET premium_usados=COALESCE(premium_usados,0)+1"
+                    " WHERE id=? AND COALESCE(premium_usados,0)<?",
+                    (usuario["id"], plano["premium"]))
+                if cur.rowcount != 1:
+                    raise contas.ErroConta(
+                        f"você já usou os {plano['premium']} vídeos premium deste mês; "
+                        "escolha um estilo comum", 403)
+                con.execute("UPDATE jobs SET premium=1 WHERE id=?", (job_id,))
         return self.responder(201, job_publico(buscar(job_id)))
 
     # ----------------------------------------------------------- Asaas
