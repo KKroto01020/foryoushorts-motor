@@ -19,10 +19,15 @@ services:
       # Exige login para gerar vídeo. Em produção, deixe sempre 1.
       - key: EXIGIR_LOGIN
         value: "1"
-      # Roteiro (IA de texto)
+      # Roteiro (IA de texto) — sem ROTEIRO_PROVIDER=groq a chave
+      # sozinha não liga nada e o motor fica no roteiro mock.
+      - key: ROTEIRO_PROVIDER
+        value: groq
       - key: GROQ_API_KEY
         sync: false
-      # Narração (voz)
+      # Narração (voz) — idem: sem VOZ_PROVIDER=fish fica voz local.
+      - key: VOZ_PROVIDER
+        value: fish
       - key: FISH_API_KEY
         sync: false
       # Imagens / vídeo IA
@@ -34,3 +39,8 @@ services:
       # Cobrança das assinaturas (sem ela, /assinatura responde 503)
       - key: ASAAS_API_KEY
         sync: false
+      - key: ASAAS_WEBHOOK_TOKEN
+        sync: false
+      # Protege as chaves do Zernio dos clientes. Não troque depois.
+      - key: CHAVE_SEGREDO
+        generateValue: true
