@@ -55,13 +55,18 @@ def _pedir(chave, metodo, caminho, corpo=None, extra=None):
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
-            raise ErroZernio("o Zernio recusou sua chave, confira e conecte de novo") from None
         try:
-            detalhe = str(json.loads(e.read()).get("error", ""))[:200]
+            erro = json.loads(e.read())
+            detalhe = " ".join(str(erro.get(k, "")) for k in ("error", "code")).strip()[:200]
         except Exception:
             detalhe = ""
-        raise ErroZernio(f"Zernio respondeu erro {e.code}: {detalhe}".replace(chave, "***")) from None
+        detalhe = detalhe.replace(chave, "***")
+        if e.code == 401:
+            raise ErroZernio("o Zernio recusou sua chave, confira e conecte de novo") from None
+        if e.code == 403:
+            raise ErroZernio("o Zernio não deixou agendar. Confira se sua chave é de leitura "
+                             "e escrita (Read & write)" + (f". Resposta: {detalhe}" if detalhe else "")) from None
+        raise ErroZernio(f"Zernio respondeu erro {e.code}: {detalhe}") from None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         raise ErroZernio("não consegui falar com o Zernio, tente de novo") from None
 

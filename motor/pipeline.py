@@ -66,40 +66,45 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if com_legenda:
         t = 0.0
         for frase, seg in zip(frases, segmentos):
-            texto = frase.upper() if maiusc else frase
+            texto = _esc_ass(frase.upper() if maiusc else frase)
             ini, fim = t + 0.12, t + seg - 0.08
             palavras = texto.split()
-            if estilo_legenda == "karaoke" and palavras:
-                # destaque palavra a palavra via tags \k (centissegundos)
-                pesos = [max(2, len(p)) for p in palavras]
-                dur_cs = max(10, int((fim - ini) * 100))
-                partes, usado = [], 0
-                for i, (pal, peso) in enumerate(zip(palavras, pesos)):
-                    cs = dur_cs - usado if i == len(palavras) - 1 else max(8, int(dur_cs * peso / sum(pesos)))
-                    usado += cs
-                    partes.append(r"{\k%d}%s" % (cs, _esc_ass(pal)))
-                corpo = " ".join(partes)
-                corpo = r"\N".join(textwrap.wrap(corpo, width=34)[:4])
-                linhas.append(f"Dialogue: 0,{_ts(ini)},{_ts(fim)},Cap,,0,0,0,,{corpo}\n")
-            elif estilo_legenda == "destaque-vermelho" and palavras:
-                # um evento por palavra: a palavra falada fica vermelha
-                pesos = [max(2, len(p)) for p in palavras]
-                total_peso = sum(pesos)
-                cursor = ini
-                for i, (pal, peso) in enumerate(zip(palavras, pesos)):
-                    dur = (fim - ini) * peso / total_peso
-                    marcadas = [
-                        r"{\c&H0000FF&}" + _esc_ass(p) + r"{\c&H00FFFFFF&}"
-                        if j == i else _esc_ass(p)
-                        for j, p in enumerate(palavras)]
-                    corpo = r"\N".join(textwrap.wrap(" ".join(marcadas), width=40)[:4])
-                    linhas.append(
-                        f"Dialogue: 0,{_ts(cursor)},{_ts(min(fim, cursor + dur))},Cap,,0,0,0,,{corpo}\n")
-                    cursor += dur
-            else:
-                largura = max(14, int(940 / (tam * 0.60 + spacing)))
-                corpo = r"\N".join(textwrap.wrap(_esc_ass(texto), width=largura)[:5])
-                linhas.append(f"Dialogue: 0,{_ts(ini)},{_ts(fim)},Cap,,0,0,0,,{corpo}\n")
+            # quebra só o texto visível (as marcas de cor/tempo não contam) e,
+            # se não couber em 4 linhas, continua na "página" seguinte
+            largura = max(14, int(940 / (tam * 0.68 + spacing)))
+            linhas_txt = [l.split() for l in textwrap.wrap(texto, width=largura)]
+            paginas = [linhas_txt[k:k + 4] for k in range(0, len(linhas_txt), 4)]
+            pesos = [max(2, len(p)) for p in palavras]
+            por_peso = (fim - ini) / max(1, sum(pesos))
+            cursor, n_pal = ini, 0
+            for pagina in paginas:
+                qtd = sum(len(l) for l in pagina)
+                p_pesos = pesos[n_pal:n_pal + qtd]
+                n_pal += qtd
+                p_fim = cursor + por_peso * sum(p_pesos)
+
+                def montar_pagina(marca):
+                    k, saida = 0, []
+                    for l in pagina:
+                        saida.append(" ".join(marca(k + x, p) for x, p in enumerate(l)))
+                        k += len(l)
+                    return r"\N".join(saida)
+
+                def evento(a, b, corpo):
+                    linhas.append(f"Dialogue: 0,{_ts(a)},{_ts(b)},Cap,,0,0,0,,{corpo}\n")
+
+                if estilo_legenda == "karaoke":  # acende palavra a palavra (\k em centissegundos)
+                    evento(cursor, p_fim, montar_pagina(
+                        lambda k, p: r"{\k%d}%s" % (int(p_pesos[k] * por_peso * 100), p)))
+                elif estilo_legenda == "destaque-vermelho":  # palavra falada fica vermelha
+                    c = cursor
+                    for i, peso in enumerate(p_pesos):
+                        evento(c, c + peso * por_peso, montar_pagina(
+                            lambda k, p: r"{\c&H0000FF&}" + p + r"{\c&H00FFFFFF&}" if k == i else p))
+                        c += peso * por_peso
+                else:
+                    evento(cursor, p_fim, montar_pagina(lambda k, p: p))
+                cursor = p_fim
             t += seg
     if credito:
         linhas.append(
