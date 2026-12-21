@@ -35,8 +35,9 @@ def _sem_chave(texto, *segredos):
 
 def _post(url, corpo, cabecalhos, nome, segredos=(), timeout=300):
     """POST JSON; devolve os bytes da resposta. Erro HTTP vira ErroProvedor."""
+    # sem User-Agent próprio o Cloudflare barra o "Python-urllib" (erro 1010)
     req = urllib.request.Request(url, data=json.dumps(corpo).encode(),
-                                 headers=cabecalhos)
+                                 headers={"User-Agent": "ForYouShorts", **cabecalhos})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.read()
