@@ -17,15 +17,11 @@ PLANOS = {
             "descricao": "60 vídeos por mês, 2 por dia",
             "itens": ["60 vídeos por mês, 2 por dia",
                       "Até 20 vídeos com os 4 estilos realistas premium"] + _BASE},
-    "cinema": {"id": "cinema", "nome": "Cinema IA", "preco_brl": 447.00,
-               "creditos": 30, "premium": 30, "duracao_max": 45, "em_breve": True,
-               "descricao": "30 vídeos por mês, de até 45 segundos",
-               "itens": ["30 vídeos por mês, de até 45 segundos",
-                         "Cenas em vídeo feitas por IA", "Todos os estilos, inclusive os premium",
-                         "15 cenas extras para refazer por mês"] + _BASE[:1] + _BASE[2:],
-               "aviso": "Antes de pedir para refazer uma cena, confira o texto (prompt) dela. "
-                        "Se o erro estiver no texto, a nova cena sai errada e também conta "
-                        "nas suas 15."},
+    "master": {"id": "master", "nome": "Master", "preco_brl": 177.00,
+               "creditos": 90, "premium": 30, "em_breve": True,
+               "descricao": "90 vídeos por mês, 3 por dia",
+               "itens": ["90 vídeos por mês, 3 por dia",
+                         "Até 30 vídeos com os 4 estilos realistas premium"] + _BASE},
 }
 
 

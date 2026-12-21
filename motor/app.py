@@ -634,8 +634,7 @@ class Manipulador(BaseHTTPRequestHandler):
         cfg.pop("meu_roteiro", None)
         meu_roteiro = str(dados.get("meu_roteiro") or "").strip()
         if meu_roteiro:
-            plano_atual = usuario.get("plano") if usuario else None
-            maximo = 600 if plano_atual == "cinema" else 1000
+            maximo = 1000
             if len(meu_roteiro) > maximo:
                 raise contas.ErroConta(
                     f"o roteiro tem {len(meu_roteiro)} caracteres; o limite é {maximo}")
@@ -664,7 +663,7 @@ class Manipulador(BaseHTTPRequestHandler):
         usa_premium = bool(plano and (catalogo.voz_por_id(voz_id)["premium"]
                                       or catalogo.estilo_por_id(estilo_id)["premium"]))
         if usa_premium and not plano["premium"]:
-            raise contas.ErroConta("os estilos realistas são do plano Pro", 403)
+            raise contas.ErroConta("os estilos realistas são dos planos Pro e Master", 403)
 
         job_id = uuid.uuid4().hex[:12]
         agora = time.time()

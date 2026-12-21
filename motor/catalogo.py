@@ -262,7 +262,7 @@ def legenda_por_id(lid):
     return next((l for l in ESTILOS_LEGENDA if l["id"] == lid), None)
 
 
-# Vozes e estilos premium (os de custo maior): só Pro (cota mensal) e Cinema IA.
+# Vozes e estilos premium (os de custo maior): só Pro e Master (cota mensal).
 for _v in VOZES:
     _v["premium"] = _v.get("custo_900_chars_brl", 0) >= 0.26
 for _e in ESTILOS:
