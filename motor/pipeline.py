@@ -5,6 +5,8 @@ faixa tv BT.709, AAC 48 kHz estéreo, faststart.
 """
 import os
 import subprocess
+
+import provedores
 import math
 import struct
 import textwrap
@@ -44,7 +46,8 @@ def _esc_ass(texto):
 
 
 def _legenda_ass(frases, segmentos, total, destino, com_legenda=True,
-                 estilo_legenda="majestoso", credito=""):
+                 estilo_legenda="majestoso", credito="",
+                 tempos=None, falas=None):
     cfg = _ESTILOS_LEGENDA.get(estilo_legenda, _ESTILOS_LEGENDA["majestoso"])
     (fonte, tam, prim, sec, cont, fundo, bold, ital, borda, outline,
      shadow, spacing, angle, maiusc) = cfg
@@ -65,23 +68,36 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     linhas = [cabecalho]
     if com_legenda:
         t = 0.0
-        for frase, seg in zip(frases, segmentos):
+        for cena, (frase, seg) in enumerate(zip(frases, segmentos)):
             texto = _esc_ass(frase.upper() if maiusc else frase)
-            ini, fim = t + 0.12, t + seg - 0.08
+            fim = t + seg - 0.05
             palavras = texto.split()
             # quebra só o texto visível (as marcas de cor/tempo não contam) e,
             # se não couber em 4 linhas, continua na "página" seguinte
             largura = max(14, int(940 / (tam * 0.68 + spacing)))
             linhas_txt = [l.split() for l in textwrap.wrap(texto, width=largura)]
             paginas = [linhas_txt[k:k + 4] for k in range(0, len(linhas_txt), 4)]
-            pesos = [max(2, len(p)) for p in palavras]
-            por_peso = (fim - ini) / max(1, sum(pesos))
-            cursor, n_pal = ini, 0
+            # (início, fim) de cada palavra dentro da cena: o que foi ouvido no
+            # áudio ou, sem isso, estimado pelo tamanho, só enquanto há voz
+            marcas = tempos[cena] if tempos else None
+            if not marcas or len(marcas) != len(palavras):
+                voz_dur = falas[cena] if falas else seg
+                pesos = [max(2, len(p)) for p in palavras]
+                passo = voz_dur / max(1, sum(pesos))
+                marcas, c = [], 0.0
+                for peso in pesos:
+                    marcas.append((c, c + peso * passo))
+                    c += peso * passo
+            inicios = [min(fim, t + m[0]) for m in marcas]
+            n_pal = 0
             for pagina in paginas:
                 qtd = sum(len(l) for l in pagina)
-                p_pesos = pesos[n_pal:n_pal + qtd]
-                n_pal += qtd
-                p_fim = cursor + por_peso * sum(p_pesos)
+                p_ini = t + 0.02 if n_pal == 0 else inicios[n_pal]
+                prox = n_pal + qtd
+                p_fim = inicios[prox] if prox < len(palavras) else fim
+                # limites de cada palavra da página, na tela
+                lim = [max(p_ini, x) for x in inicios[n_pal:prox]] + [p_fim]
+                n_pal = prox
 
                 def montar_pagina(marca):
                     k, saida = 0, []
@@ -94,17 +110,18 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     linhas.append(f"Dialogue: 0,{_ts(a)},{_ts(b)},Cap,,0,0,0,,{corpo}\n")
 
                 if estilo_legenda == "karaoke":  # acende palavra a palavra (\k em centissegundos)
-                    evento(cursor, p_fim, montar_pagina(
-                        lambda k, p: r"{\k%d}%s" % (int(p_pesos[k] * por_peso * 100), p)))
+                    cs = [round((x - p_ini) * 100) for x in lim]
+                    espera = r"{\k%d}" % cs[0] if cs[0] > 0 else ""
+                    evento(p_ini, p_fim, espera + montar_pagina(
+                        lambda k, p: r"{\k%d}%s" % (cs[k + 1] - cs[k], p)))
                 elif estilo_legenda == "destaque-vermelho":  # palavra falada fica vermelha
-                    c = cursor
-                    for i, peso in enumerate(p_pesos):
-                        evento(c, c + peso * por_peso, montar_pagina(
+                    if lim[0] > p_ini:
+                        evento(p_ini, lim[0], montar_pagina(lambda k, p: p))
+                    for i in range(qtd):
+                        evento(lim[i], lim[i + 1], montar_pagina(
                             lambda k, p: r"{\c&H0000FF&}" + p + r"{\c&H00FFFFFF&}" if k == i else p))
-                        c += peso * por_peso
                 else:
-                    evento(cursor, p_fim, montar_pagina(lambda k, p: p))
-                cursor = p_fim
+                    evento(p_ini, p_fim, montar_pagina(lambda k, p: p))
             t += seg
     if credito:
         linhas.append(
@@ -253,7 +270,8 @@ def montar(frases, imagens, audios, voz, pasta, com_legenda=True, opcoes=None):
     abertura = bool(opcoes.get("abertura_animada"))
     """Junta tudo e devolve (mp4, duração_segundos)."""
     pausa = voz.get("pausa_s", 0.7)
-    segmentos = [duracao(a) + pausa for a in audios]
+    falas = [duracao(a) for a in audios]
+    segmentos = [d + pausa for d in falas]
     total = sum(segmentos)
     n = len(frases)
 
@@ -262,7 +280,10 @@ def montar(frases, imagens, audios, voz, pasta, com_legenda=True, opcoes=None):
         nomes = ", ".join(opcoes.get("musicas_nomes") or musicas)
         credito = f"Trilha: {nomes} (acervo ForYouShorts)"
     ass = _legenda_ass(frases, segmentos, total, os.path.join(pasta, "legendas.ass"),
-                       com_legenda, estilo_legenda=estilo_legenda, credito=credito)
+                       com_legenda, estilo_legenda=estilo_legenda, credito=credito,
+                       falas=falas, tempos=[
+                           provedores.tempos_das_palavras(a, f, d, opcoes.get("idioma", "pt-BR"))
+                           for a, f, d in zip(audios, frases, falas)] if com_legenda else None)
     trilha = _trilha_musicas(os.path.join(pasta, "trilha.wav"), total, musicas) \
         if musicas and volume_musica > 0 else None
 
@@ -270,7 +291,7 @@ def montar(frases, imagens, audios, voz, pasta, com_legenda=True, opcoes=None):
     # cena vira um arquivo à parte (uma imagem por vez) e só depois elas são
     # juntadas, sempre com poucas threads.
     lista = os.path.join(pasta, "cenas.txt")
-    entradas, filtros = ["-f", "concat", "-safe", "0", "-i", lista], []
+    entradas, filtros = [], []
     cenas = []
     for aud in audios:
         entradas += ["-i", aud]
@@ -302,28 +323,30 @@ def montar(frases, imagens, audios, voz, pasta, com_legenda=True, opcoes=None):
                  "-threads", "2", cena])
         cenas.append(cena)
         filtros.append(
-            f"[{1 + i}:a]aresample=48000,rubberband=pitch={pitch},"
+            f"[{i}:a]aresample=48000,rubberband=pitch={pitch},"
             f"apad=whole_dur={segmentos[i]:.3f},atrim=0:{segmentos[i]:.3f}[a{i}]")
     with open(lista, "w", encoding="utf-8") as f:
         f.writelines(f"file '{os.path.basename(c)}'\n" for c in cenas)
     filtros.append("".join(f"[a{i}]" for i in range(n)) + f"concat=n={n}:v=0:a=1[voz]")
-    filtros.append(
-        f"[0:v]ass={ass},setparams=range=tv:color_primaries=bt709"
-        ":color_trc=bt709:colorspace=bt709,format=yuv420p[vout]")
     if trilha:
         filtros.append(
-            f"[{n + 1}:a]atrim=0:{total:.3f},volume={volume_musica:.3f},"
+            f"[{n}:a]atrim=0:{total:.3f},volume={volume_musica:.3f},"
             f"afade=t=out:st={max(0, total - 2):.2f}:d=2[trilha]")
         filtros.append(
             "[voz][trilha]amix=inputs=2:duration=first:dropout_transition=0,"
-            "volume=2.2,alimiter=limit=0.95[aout]")
+            "loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
     else:  # sem música: só a voz
-        filtros.append("[voz]volume=1.1,alimiter=limit=0.95[aout]")
+        filtros.append("[voz]loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
 
     saida = os.path.join(pasta, "video.mp4")
-    _ffmpeg(entradas + [
-        "-filter_complex", ";".join(filtros),
-        "-map", "[vout]", "-map", "[aout]",
+    mixado = os.path.join(pasta, "som.wav")
+    _ffmpeg(entradas + ["-filter_complex", ";".join(filtros), "-map", "[aout]",
+                        "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", mixado])
+    _ffmpeg([
+        "-f", "concat", "-safe", "0", "-i", lista, "-i", mixado,
+        "-vf", f"ass={ass},setparams=range=tv:color_primaries=bt709"
+               ":color_trc=bt709:colorspace=bt709,format=yuv420p",
+        "-map", "0:v", "-map", "1:a",
         "-c:v", "libx264", "-preset", "superfast", "-crf", "20",
         "-profile:v", "main", "-pix_fmt", "yuv420p",
         "-color_range", "tv", "-colorspace", "bt709",
@@ -331,6 +354,6 @@ def montar(frases, imagens, audios, voz, pasta, com_legenda=True, opcoes=None):
         "-r", "30", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
         "-threads", "2", "-x264-params", "rc-lookahead=10:ref=2",
         "-movflags", "+faststart", saida])
-    for c in cenas:
+    for c in cenas + [mixado]:
         os.remove(c)
     return saida, round(duracao(saida), 1)

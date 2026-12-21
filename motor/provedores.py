@@ -12,6 +12,9 @@ Nunca gasta nada sozinho: quem chama decide ligar no .env.
 """
 import json
 import re
+import uuid
+import unicodedata
+import difflib
 import os
 import random
 import subprocess
@@ -459,6 +462,73 @@ def voz_elevenlabs(texto, voz, destino):
     with open(destino, "wb") as f:
         f.write(audio)
     return destino
+
+
+def _limpa(palavra):
+    sem = unicodedata.normalize("NFD", palavra.lower())
+    return "".join(c for c in sem if c.isalnum() and not unicodedata.combining(c))
+
+
+def alinhar_tempos(texto, ouvidas, fim_audio):
+    """Casa as palavras do roteiro com as que a transcrição ouviu e devolve
+    (início, fim) de cada palavra do roteiro. None se não deu para casar."""
+    palavras = texto.split()
+    a = [_limpa(p) for p in palavras]
+    b = [_limpa(str(o.get("word", ""))) for o in ouvidas]
+    tempos = [None] * len(palavras)
+    for i, j, n in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():
+        for k in range(n):
+            tempos[i + k] = (float(ouvidas[j + k]["start"]), float(ouvidas[j + k]["end"]))
+    if not palavras or sum(t is not None for t in tempos) < len(palavras) / 2:
+        return None
+    i = 0
+    while i < len(tempos):  # preenche as não reconhecidas no vão entre as vizinhas
+        if tempos[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < len(tempos) and tempos[j] is None:
+            j += 1
+        ini = tempos[i - 1][1] if i else 0.0
+        fim = max(ini, tempos[j][0] if j < len(tempos) else fim_audio)
+        pesos = [max(2, len(p)) for p in palavras[i:j]]
+        passo = (fim - ini) / sum(pesos)
+        for k, peso in enumerate(pesos):
+            tempos[i + k] = (ini, ini + peso * passo)
+            ini += peso * passo
+        i = j
+    return tempos
+
+
+def tempos_das_palavras(arquivo, texto, duracao_audio, idioma="pt-BR"):
+    """Ouve o áudio da cena (Whisper no Groq) para a legenda acompanhar a voz.
+    Qualquer falha devolve None e a legenda usa o tempo estimado."""
+    chave = config("GROQ_API_KEY")
+    if not chave:
+        return None
+    try:
+        with open(arquivo, "rb") as f:
+            audio = f.read()
+        marca = "----fys" + uuid.uuid4().hex
+        campos = [("model", "whisper-large-v3-turbo"), ("language", idioma[:2]),
+                  ("response_format", "verbose_json"),
+                  ("timestamp_granularities[]", "word")]
+        corpo = b"".join(
+            f'--{marca}\r\nContent-Disposition: form-data; name="{n}"\r\n\r\n{v}\r\n'.encode()
+            for n, v in campos)
+        corpo += (f'--{marca}\r\nContent-Disposition: form-data; name="file"; '
+                  f'filename="cena.mp3"\r\nContent-Type: audio/mpeg\r\n\r\n').encode()
+        corpo += audio + f"\r\n--{marca}--\r\n".encode()
+        pedido = urllib.request.Request(
+            "https://api.groq.com/openai/v1/audio/transcriptions", data=corpo,
+            headers={"Authorization": f"Bearer {chave}", "User-Agent": "ForYouShorts",
+                     "Content-Type": f"multipart/form-data; boundary={marca}"})
+        with urllib.request.urlopen(pedido, timeout=60) as r:
+            ouvidas = json.loads(r.read()).get("words") or []
+        return alinhar_tempos(texto, ouvidas, duracao_audio)
+    except Exception as e:  # legenda nunca pode derrubar o vídeo
+        print("legenda sem transcrição:", str(e).replace(chave, "***")[:200], flush=True)
+        return None
 
 
 def modelo_fish():

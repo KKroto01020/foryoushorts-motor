@@ -312,6 +312,7 @@ def processar(job):
                     "volume_musica": cfg.get("volume_musica", 15),
                     "estilo_legenda": cfg.get("estilo_legenda") or "majestoso",
                     "glitch": cfg.get("glitch", False),
+                    "idioma": cfg.get("idioma") or "pt-BR",
                     "abertura_animada": cfg.get("abertura_animada", False)})
 
         atualizar(job_id, status="pronto", etapa="pronto", video=video,
